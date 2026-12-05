@@ -704,3 +704,169 @@ html[lang="bn"] .about-intro h1 { font-size: clamp(1.85rem, 4vw, 3.7rem); letter
     .about-intro, .about-card-grid { grid-template-columns: minmax(0, 1fr); }
     .about-landscape img { min-height: 0; height: auto; aspect-ratio: 3 / 2; }
 }
+
+/* Search and discovery */
+.travel-search { grid-template-columns: minmax(0, 1.4fr) repeat(2, minmax(7.75rem, .85fr)) minmax(5rem, .55fr) auto; }
+.search-field select {
+    display: block;
+    width: 100%;
+    min-width: 0;
+    border: 0;
+    padding: .3rem 0;
+    font: inherit;
+    color: var(--ink);
+    background: transparent;
+}
+.discovery-page .listing-header { margin-bottom: clamp(1.3rem, 4vw, 3rem); }
+.discovery-page .listing-header h1 { margin-bottom: clamp(.75rem, 2vw, 1.25rem); }
+.discovery-page .listing-header p { color: var(--moss); }
+.discovery-page .results-heading h2 { font-size: clamp(1.25rem, 3vw, 1.65rem); letter-spacing: -.025em; }
+.discovery-page .search-panel { max-width: none; }
+.search-filters { margin-top: .75rem; padding: .75rem .3rem 0; border-top: 1px solid var(--line); }
+.search-filters summary { width: fit-content; color: var(--pine-dark); font-weight: 730; cursor: pointer; }
+.search-filters summary i { margin-inline: .15rem .2rem; }
+.search-filter-count {
+    display: inline-block;
+    margin-inline-start: .3rem;
+    padding: .05rem .45rem;
+    border-radius: 999px;
+    background: var(--leaf);
+    color: var(--pine-dark);
+    font-size: .8rem;
+}
+.search-filter-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: .75rem;
+    margin-block: .8rem;
+}
+.search-filter-grid > div { min-width: 0; }
+.search-filter-grid label, .search-amenities legend {
+    display: block;
+    margin-bottom: .25rem;
+    color: var(--moss);
+    font-size: .9rem;
+    font-weight: 700;
+}
+.search-filter-grid :is(select, input) { min-height: 2.6rem; }
+.search-amenities { min-width: 0; margin: 0 0 .8rem; }
+.search-amenities > div { display: flex; flex-wrap: wrap; gap: .4rem; }
+.search-amenity {
+    display: inline-flex;
+    align-items: center;
+    gap: .35rem;
+    padding: .45rem .6rem;
+    border: 1px solid var(--line);
+    border-radius: .45rem;
+    cursor: pointer;
+}
+.search-amenity .form-check-input { margin: 0; }
+.search-amenity:has(input:checked) { background: var(--leaf); border-color: var(--pine); }
+.search-pagination { display: flex; flex-wrap: wrap; gap: .65rem; margin-top: 1.4rem; }
+.search-pagination i { font-size: .8em; }
+
+.trip-style-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: clamp(.6rem, 1.8vw, 1.25rem); }
+.trip-style {
+    display: flex;
+    align-items: center;
+    gap: .65rem;
+    min-width: 0;
+    padding: clamp(.65rem, 1.5vw, 1rem);
+    color: var(--ink);
+    text-decoration: none;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--surface);
+}
+.trip-style:hover { background: var(--leaf); border-color: #c38872; color: var(--ink); }
+.trip-style strong, .trip-style small { display: block; line-height: 1.35; }
+.trip-style small { color: var(--moss); margin-top: .15rem; }
+.trip-style-icon {
+    display: grid;
+    place-items: center;
+    flex: 0 0 2.5rem;
+    width: 2.5rem;
+    height: 2.5rem;
+    border-radius: .7rem;
+    color: var(--pine-dark);
+    background: var(--leaf);
+}
+.trip-style-arrow { flex-shrink: 0; margin-inline-start: auto; font-size: .75rem; }
+.stay-card { display: flex; flex-direction: column; }
+.stay-body { display: flex; flex: 1; flex-direction: column; align-items: flex-start; }
+.stay-facts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .35rem;
+    list-style: none;
+    padding: 0;
+    margin: 0 0 .8rem;
+    color: var(--moss);
+    font-size: .78rem;
+}
+.stay-facts li { padding: .15rem .45rem; border: 1px solid var(--line); border-radius: .4rem; }
+.stay-facts .stay-rating { color: var(--pine-dark); background: var(--leaf); font-weight: 700; }
+.stay-price { margin-top: auto; }
+
+@media (max-width: 991.98px) {
+    .trip-style-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 767.98px) {
+    .travel-search, .search-filter-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .search-submit { grid-column: auto; white-space: normal; }
+    .search-field select { font-size: 1rem; }
+    .trip-style-arrow { display: none; }
+}
+
+@media (max-width: 359.98px) {
+    .trip-style { align-items: flex-start; }
+    .trip-style-icon { display: none; }
+}
+
+.stay-detail-back {
+    display: inline-flex;
+    align-items: center;
+    gap: .5rem;
+    font-weight: 650;
+}
+
+.stay-detail-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: .35rem 1.25rem;
+    margin: 0;
+    color: var(--moss);
+}
+
+.stay-detail-meta i { margin-inline-end: .2rem; }
+.stay-detail-meta a { font-weight: 650; }
+
+.stay-detail-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr);
+    grid-template-areas: "photo booking" "description booking" "reviews booking";
+    gap: clamp(1rem, 3vw, 2rem);
+    align-items: start;
+}
+
+.stay-detail-photo { grid-area: photo; margin: 0; }
+.stay-detail-photo .room-photo { display: block; }
+.stay-detail-booking { grid-area: booking; position: sticky; top: 1rem; }
+.stay-detail-description { grid-area: description; padding-top: 0; }
+.stay-detail-reviews { grid-area: reviews; min-width: 0; border-top: 1px solid var(--line); padding-top: 1.25rem; }
+.stay-detail-reviews h2 { font-size: clamp(1.5rem, 3vw, 2rem); }
+.stay-review-score { color: var(--pine-dark); font-weight: 750; white-space: nowrap; }
+.stay-review-body { white-space: pre-wrap; overflow-wrap: anywhere; }
+#write-review { scroll-margin-top: 1rem; }
+#write-review button[type="submit"] { justify-self: start; }
+
+@media (max-width: 767.98px) {
+    .stay-detail-grid {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-areas: "photo" "booking" "description" "reviews";
+    }
+
+    .stay-detail-booking { position: static; }
+}

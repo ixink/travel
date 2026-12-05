@@ -4,45 +4,77 @@
 
 {% block description %}{{ room.title }} · {{ room.location }}. {{ room.description | striptags | truncate(125, true, '…') }}{% endblock %}
 
+{% macro estimate_panel() %}
+    <div class="stay-estimate" data-rate="{{ room.price_per_night }}"
+         data-singular="{{ tr('night', 'রাত') }}" data-plural="{{ tr('nights', 'রাত') }}"{% if estimate is none %} hidden{% endif %}>
+        <div>
+            <span>{{ tr('Estimated total', 'আনুমানিক মোট ভাড়া') }}</span>
+            <strong data-estimate-total>{% if estimate is not none %}৳{{ '%.2f' | format(estimate) }}{% endif %}</strong>
+        </div>
+        <small>
+            <span data-estimate-nights>{% if nights %}{{ nights }} {{ tr('night', 'রাত') if nights == 1 else tr('nights', 'রাত') }}{% endif %}</span>
+            · {{ tr('Before any promo code', 'প্রোমো কোড প্রয়োগের আগে') }}
+        </small>
+    </div>
+{% endmacro %}
+
 {% block content %}
-<section class="container page-space">
-    <a href="{{ url_for('rooms_page') }}">{{ tr('Back to all stays', 'সব আবাসনে ফিরুন') }}</a>
+<section class="container page-space stay-detail">
+    <a class="stay-detail-back" href="{{ url_for('rooms_page', checkin=dates[0] if dates else none, checkout=dates[1] if dates else none, guests=guests if guests > 1 else none) }}">
+        <i class="fas fa-arrow-left" aria-hidden="true"></i> {{ tr('Back to all stays', 'সব আবাসনে ফিরুন') }}
+    </a>
+
     <header class="room-heading">
         <h1>{{ room.title }}</h1>
-        <p>{{ room.location }}</p>
+        <ul class="stay-detail-meta list-unstyled">
+            <li><i class="fas fa-location-dot" aria-hidden="true"></i> {{ room.location }}</li>
+            {% if property_type %}<li>{{ property_type }}</li>{% endif %}
+            <li><i class="fas fa-users" aria-hidden="true"></i> {{ tr('Up to %s guest', 'সর্বোচ্চ %s জন অতিথি') | format(capacity) if capacity == 1 else tr('Up to %s guests', 'সর্বোচ্চ %s জন অতিথি') | format(capacity) }}</li>
+            {% if review_summary %}
+                <li>
+                    <a href="#reviews">
+                        <i class="fas fa-star" aria-hidden="true"></i>
+                        {{ '%.1f' | format(review_summary.average) }}/5 · {{ review_summary.count }} {{ tr('review', 'টি পর্যালোচনা') if review_summary.count == 1 else tr('reviews', 'টি পর্যালোচনা') }}
+                    </a>
+                </li>
+            {% endif %}
+        </ul>
         {{ favourite_button(room) }}
     </header>
-    <div class="room-layout">
-        <div>
+
+    <div class="stay-detail-grid">
+        <figure class="stay-detail-photo">
             <img src="{{ get_room_image(room.image_url) }}" class="room-photo{% if not room.image_url %} room-photo-placeholder{% endif %}" alt="{{ room.title }}" width="900" height="600">
-            <div class="room-copy">
-                <h2>{{ tr('About this stay', 'এই আবাসন সম্পর্কে') }}</h2>
-                <p>{{ room.description }}</p>
-                {% if room.amenities %}
-                    <h2>{{ tr('What this place offers', 'যেসব সুবিধা আছে') }}</h2>
-                    <ul class="room-amenities">
-                        {% for amenity in room.amenities %}
-                            <li class="amenity-pill">{{ amenity }}</li>
-                        {% endfor %}
-                    </ul>
+        </figure>
+
+        <aside class="booking-panel stay-detail-booking" id="booking" aria-labelledby="booking-heading">
+            <h2 id="booking-heading">{{ tr('Reserve this stay', 'এই আবাসন বুক করুন') }}</h2>
+            <p class="mb-3"><strong>৳{{ '%.2f' | format(room.price_per_night) }}</strong> {{ tr('per night', 'প্রতি রাত') }}</p>
+            {% if not available_for_dates %}
+                <p class="alert alert-warning" role="status">{{ tr('This stay is unavailable for the selected dates. Choose different dates to book.', 'বাছাই করা তারিখে এই আবাসন খালি নেই। বুক করতে অন্য তারিখ বেছে নিন।') }}</p>
+            {% endif %}
+            {% if current_user and current_user.id == room.owner_id %}
+                <a class="btn btn-outline-primary w-100" href="{{ url_for('edit_room', room_id=room.id) }}">{{ tr('Edit your listing', 'আপনার আবাসন সম্পাদনা করুন') }}</a>
+            {% elif current_user and current_user.blocked %}
+                <p class="mb-0">{{ tr('This account cannot make bookings.', 'এই অ্যাকাউন্ট থেকে বুকিং করা যাবে না।') }}</p>
+            {% elif not current_user or not profile_complete %}
+                {% if dates %}
+                    <p class="small mb-2">{{ dates[0] }} → {{ dates[1] }} · {{ guests }} {{ tr('guest', 'জন অতিথি') if guests == 1 else tr('guests', 'জন অতিথি') }}</p>
+                    <div class="mb-3">{{ estimate_panel() }}</div>
                 {% endif %}
-            </div>
-        </div>
-        <aside class="booking-panel" id="booking">
-            <h2>{{ tr('Reserve this stay', 'এই আবাসন বুক করুন') }}</h2>
-            <p><strong>৳{{ '%.2f' | format(room.price_per_night) }}</strong> {{ tr('per night', 'প্রতি রাত') }}</p>
-            {% if not current_user %}
-                <a class="btn btn-primary w-100" href="{{ url_for('login', next=request.full_path.rstrip('?')) }}">{{ tr('Sign in to reserve', 'বুক করতে সাইন ইন করুন') }}</a>
-            {% elif not profile_complete %}
-                <p>{{ tr('Complete and verify your profile to reserve.', 'বুকিংয়ের জন্য আপনার প্রোফাইল পূরণ ও যাচাই করুন।') }}</p>
-                <a class="btn btn-primary w-100" href="{{ url_for('profile') }}">{{ tr('Go to your profile', 'আমার প্রোফাইলে যান') }}</a>
+                {% if not current_user %}
+                    <a class="btn btn-primary w-100" href="{{ url_for('login', next=request.full_path.rstrip('?')) }}">{{ tr('Sign in to reserve', 'বুক করতে সাইন ইন করুন') }}</a>
+                {% else %}
+                    <p>{{ tr('Complete and verify your profile to reserve.', 'বুকিংয়ের জন্য আপনার প্রোফাইল পূরণ ও যাচাই করুন।') }}</p>
+                    <a class="btn btn-primary w-100" href="{{ url_for('profile') }}">{{ tr('Go to your profile', 'আমার প্রোফাইলে যান') }}</a>
+                {% endif %}
             {% else %}
                 <form action="{{ url_for('book_room', room_id=room.id) }}" method="post" class="form-stack" id="booking-form">
-                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                     <div class="booking-dates">
                         <div>
                             <label class="form-label" for="checkin">{{ tr('Check-in', 'চেক-ইন') }}</label>
-                            <input class="form-control" id="checkin" type="date" name="checkin" value="{{ dates[0] if dates else '' }}" required>
+                            <input class="form-control" id="checkin" type="date" name="checkin" value="{{ dates[0] if dates else '' }}" min="{{ today }}" required>
                         </div>
                         <div>
                             <label class="form-label" for="checkout">{{ tr('Check-out', 'চেক-আউট') }}</label>
@@ -50,18 +82,101 @@
                         </div>
                     </div>
                     <div>
+                        <label class="form-label" for="booking-guests">{{ tr('Guests', 'অতিথি') }}</label>
+                        <select class="form-select" id="booking-guests" name="guests">
+                            {% for count in range(1, capacity + 1) %}
+                                <option value="{{ count }}"{% if count == guests %} selected{% endif %}>{{ count }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div>
                         <label class="form-label" for="coupon-code">{{ tr('Promo code', 'প্রোমো কোড') }} <span class="text-muted">{{ tr('(optional)', '(ঐচ্ছিক)') }}</span></label>
-                        <input class="form-control" id="coupon-code" name="coupon_code">
+                        <input class="form-control" id="coupon-code" name="coupon_code" maxlength="50" autocomplete="off">
                     </div>
-                    <div class="stay-estimate" data-rate="{{ room.price_per_night }}"
-                         data-singular="{{ tr('night', 'রাত') }}" data-plural="{{ tr('nights', 'রাত') }}" hidden>
-                        <div><span>{{ tr('Estimated total', 'আনুমানিক মোট ভাড়া') }}</span><strong data-estimate-total></strong></div>
-                        <small>{{ tr('Before any promo code', 'প্রোমো কোড প্রয়োগের আগে') }} · <span data-estimate-nights></span></small>
-                    </div>
+                    {{ estimate_panel() }}
                     <button class="btn btn-primary" type="submit">{{ tr('Reserve stay', 'আবাসন বুক করুন') }}</button>
                 </form>
             {% endif %}
         </aside>
+
+        <div class="room-copy stay-detail-description">
+            <h2>{{ tr('About this stay', 'এই আবাসন সম্পর্কে') }}</h2>
+            <p>{{ room.description }}</p>
+            {% if room.amenities %}
+                <h2 class="mt-4">{{ tr('What this place offers', 'যেসব সুবিধা আছে') }}</h2>
+                <ul class="room-amenities">
+                    {% for amenity in room.amenities %}
+                        <li class="amenity-pill">{{ amenity }}</li>
+                    {% endfor %}
+                </ul>
+            {% endif %}
+        </div>
+
+        <section class="stay-detail-reviews" id="reviews" aria-labelledby="review-heading">
+            <div class="section-heading">
+                <h2 id="review-heading">{{ tr('Verified guest reviews', 'যাচাইকৃত অতিথি পর্যালোচনা') }}</h2>
+                {% if review_summary %}
+                    <span class="stay-review-score">
+                        <i class="fas fa-star" aria-hidden="true"></i>
+                        {{ '%.1f' | format(review_summary.average) }}/5 · {{ review_summary.count }} {{ tr('review', 'টি পর্যালোচনা') if review_summary.count == 1 else tr('reviews', 'টি পর্যালোচনা') }}
+                    </span>
+                {% endif %}
+            </div>
+            {% if not reviews %}
+                <p class="text-muted">{{ tr('No verified reviews yet.', 'এখনো কোনো যাচাইকৃত পর্যালোচনা নেই।') }}</p>
+            {% endif %}
+            {% if review_booking %}
+                <form class="booking-panel form-stack mb-3" id="write-review" action="{{ url_for('reviews.create_review', booking_id=review_booking.id) }}" method="post">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <h3 class="h5 mb-0">{{ tr('Review your stay', 'আপনার অভিজ্ঞতা জানান') }}</h3>
+                    <p class="small text-muted mb-0">{{ review_booking.checkin }} → {{ review_booking.checkout }}</p>
+                    <fieldset>
+                        <legend class="form-label fs-6">{{ tr('Your rating', 'আপনার রেটিং') }}</legend>
+                        <div class="d-flex flex-wrap gap-2">
+                            {% for stars in range(1, 6) %}
+                                <input class="btn-check" type="radio" name="rating" value="{{ stars }}" id="review-star-{{ stars }}" required>
+                                <label class="btn btn-outline-primary" for="review-star-{{ stars }}">
+                                    {{ stars }} <span aria-hidden="true">★</span><span class="visually-hidden"> {{ tr('star', 'তারা') if stars == 1 else tr('stars', 'তারা') }}</span>
+                                </label>
+                            {% endfor %}
+                        </div>
+                    </fieldset>
+                    <div>
+                        <label class="form-label" for="review-body">{{ tr('Share your experience (optional)', 'আপনার অভিজ্ঞতা লিখুন (ঐচ্ছিক)') }}</label>
+                        <textarea class="form-control" id="review-body" name="body" rows="4" maxlength="1000"></textarea>
+                    </div>
+                    <button class="btn btn-primary" type="submit">{{ tr('Publish review', 'পর্যালোচনা প্রকাশ করুন') }}</button>
+                </form>
+            {% endif %}
+            {% if reviews %}
+                <ul class="list-unstyled mb-0 stay-review-list">
+                    {% for review in reviews %}
+                        <li class="py-3 border-top">
+                            <div class="d-flex justify-content-between flex-wrap gap-2">
+                                <span class="fw-semibold">{{ tr('Verified guest', 'যাচাইকৃত অতিথি') }}</span>
+                                <time class="small text-muted" datetime="{{ review.created_at.isoformat() }}">{{ review.created_at | datetimeformat('%d %b %Y') }}</time>
+                            </div>
+                            <p class="stay-review-score mb-1">
+                                <span class="visually-hidden">{{ tr('%s of 5 stars', '৫ তারার মধ্যে %s') | format(review.rating) }}</span>
+                                <span aria-hidden="true">{{ '★' * review.rating }}{{ '☆' * (5 - review.rating) }}</span>
+                            </p>
+                            {% if review.body %}<p class="stay-review-body mb-0">{{ review.body }}</p>{% endif %}
+                        </li>
+                    {% endfor %}
+                </ul>
+            {% endif %}
+            {% if review_pages > 1 %}
+                <nav class="d-flex flex-wrap justify-content-between gap-2 mt-3" aria-label="{{ tr('Review pages', 'পর্যালোচনা পৃষ্ঠা') }}">
+                    {% set review_query = {'room_id': room.id, 'checkin': dates[0] if dates else none, 'checkout': dates[1] if dates else none, 'guests': guests if guests > 1 else none, '_anchor': 'reviews'} %}
+                    {% if review_page > 1 %}
+                        <a class="btn btn-sm btn-outline-primary" href="{{ url_for('room_detail', review_page=review_page - 1, **review_query) }}">{{ tr('Previous reviews', 'আগের পর্যালোচনা') }}</a>
+                    {% endif %}
+                    {% if review_page < review_pages %}
+                        <a class="btn btn-sm btn-outline-primary ms-auto" href="{{ url_for('room_detail', review_page=review_page + 1, **review_query) }}">{{ tr('More reviews', 'আরও পর্যালোচনা') }}</a>
+                    {% endif %}
+                </nav>
+            {% endif %}
+        </section>
     </div>
 </section>
 {% endblock %}

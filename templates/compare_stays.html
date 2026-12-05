@@ -1,0 +1,53 @@
+{% extends 'base.html' %}
+{% block title %}{{ tr('Compare stays', 'আবাসন তুলনা করুন') }} | Traveller Stop{% endblock %}
+{% block content %}
+<link rel="stylesheet" href="{{ url_for('static', filename='compare.css') }}">
+<section class="container page-space">
+    <header class="compare-heading">
+        <a href="{{ url_for('rooms_page', checkin=dates[0] if dates else '', checkout=dates[1] if dates else '', guests=guests) }}">
+            {{ tr('Back to stay search', 'আবাসন অনুসন্ধানে ফিরুন') }}
+        </a>
+        <h1>{{ tr('Compare stays', 'আবাসন তুলনা করুন') }}</h1>
+        {% if dates %}
+            <p>{{ tr('Dates', 'তারিখ') }} <time datetime="{{ dates[0] }}">{{ dates[0] }}</time> – <time datetime="{{ dates[1] }}">{{ dates[1] }}</time></p>
+        {% endif %}
+    </header>
+    {% if rooms|length < 2 %}
+        <div class="empty-state">
+            <h2>{{ tr('Choose at least two stays', 'অন্তত দুটি আবাসন বেছে নিন') }}</h2>
+            <p>{{ tr('Select up to three listings from your results to compare them here.', 'তুলনা করতে ফলাফল থেকে সর্বোচ্চ তিনটি আবাসন বেছে নিন।') }}</p>
+            <a class="btn btn-primary" href="{{ url_for('rooms_page') }}">{{ tr('Explore stays', 'আবাসন খুঁজুন') }}</a>
+        </div>
+    {% else %}
+        <div class="compare-grid">
+            {% for room in rooms %}
+                {% set detail_url = url_for('room_detail', room_id=room.id, checkin=dates[0] if dates else '', checkout=dates[1] if dates else '', guests=guests) %}
+                {% set metadata = room_details.get(room.id) %}
+                {% set review = ratings.get(room.id) %}
+                {% set capacity = metadata.max_guests if metadata else 1 %}
+                <article class="compare-card">
+                    <img src="{{ get_room_image(room.image_url) }}" alt="" width="480" height="320">
+                    <div class="compare-card-body">
+                        <p class="stay-location">{{ room.location }}</p>
+                        <h2 class="h4">{{ room.title }}</h2>
+                        <dl class="compare-facts">
+                            <div><dt>{{ tr('Nightly rate', 'প্রতি রাতের ভাড়া') }}</dt><dd>৳{{ '{:,.2f}'.format(room.price_per_night) }}</dd></div>
+                            {% for kind, en, bn in property_types if metadata and kind == metadata.property_type %}
+                                <div><dt>{{ tr('Property type', 'আবাসনের ধরন') }}</dt><dd>{{ tr(en, bn) }}</dd></div>
+                            {% endfor %}
+                            <div><dt>{{ tr('Guest capacity', 'অতিথি ধারণক্ষমতা') }}</dt><dd>{{ capacity }}</dd></div>
+                            <div><dt>{{ tr('Verified reviews', 'যাচাইকৃত পর্যালোচনা') }}</dt><dd>{{ '%.1f / 5 (%s)'|format(review.average, review.count) if review else tr('No reviews yet', 'এখনো পর্যালোচনা নেই') }}</dd></div>
+                            {% if dates %}
+                                <div><dt>{{ tr('Availability', 'খালি আছে কি না') }}</dt><dd>{{ tr('Available', 'খালি আছে') if room.id in available and capacity >= guests else tr('Unavailable', 'খালি নেই') }}</dd></div>
+                                <div><dt>{{ tr('Stay subtotal', 'আবাসনের উপমোট') }}</dt><dd>৳{{ '{:,.2f}'.format(room.price_per_night * nights) }}</dd></div>
+                            {% endif %}
+                            <div><dt>{{ tr('Amenities', 'সুযোগ-সুবিধা') }}</dt><dd>{{ room.amenities|join(', ') if room.amenities else tr('See listing details', 'আবাসনের বিস্তারিত দেখুন') }}</dd></div>
+                        </dl>
+                        <a class="btn btn-outline-primary" href="{{ detail_url }}">{{ tr('View stay', 'আবাসন দেখুন') }}</a>
+                    </div>
+                </article>
+            {% endfor %}
+        </div>
+    {% endif %}
+</section>
+{% endblock %}

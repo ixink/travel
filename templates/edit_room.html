@@ -77,7 +77,7 @@
                             <div class="col-md-6 mb-4">
                                 <label class="form-label fw-bold">{{ tr('Price per Night (৳)', 'প্রতি রাতের ভাড়া (৳)') }}</label>
                                 <input type="number" name="price" class="form-control form-control-lg" 
-                                       value="{{ room.price_per_night }}" step="10" min="500" required>
+                                       value="{{ room.price_per_night }}" step="0.01" min="0.01" max="1000000" required>
                             </div>
                         </div>
 
@@ -93,6 +93,8 @@
                                        value="{{ room.available_to }}">
                             </div>
                         </div>
+
+                        {% include 'room_discovery_fields.html' %}
 
                         <!-- Amenities -->
                         <div class="mb-5">

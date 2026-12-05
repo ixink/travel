@@ -1,6 +1,6 @@
 {% extends 'base.html' %}
 {% from 'room_card.html' import room_card with context %}
-{% from 'search_form.html' import search_form with context %}
+{% from 'search_form.html' import search_form, trip_styles with context %}
 
 {% block content %}
 {% set destinations = [
@@ -54,6 +54,19 @@
                         <div><h3>{{ name }}</h3><p>{{ description }}</p></div>
                         <i class="fas fa-arrow-right destination-arrow" aria-hidden="true"></i>
                     </div>
+                </a>
+            {% endfor %}
+        </div>
+    </section>
+
+    <section class="container section-space" aria-labelledby="trip-styles-title">
+        <div class="section-heading"><h2 id="trip-styles-title">{{ tr('Find a stay for your trip', 'আপনার ভ্রমণের জন্য আবাসন খুঁজুন') }}</h2></div>
+        <div class="trip-style-grid">
+            {% for value, name, description, icon in trip_styles %}
+                <a class="trip-style" href="{{ url_for('rooms_page', trip=value) }}">
+                    <span class="trip-style-icon"><i class="fas fa-{{ icon }}" aria-hidden="true"></i></span>
+                    <span><strong>{{ name }}</strong><small>{{ description }}</small></span>
+                    <i class="fas fa-arrow-right trip-style-arrow" aria-hidden="true"></i>
                 </a>
             {% endfor %}
         </div>

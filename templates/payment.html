@@ -19,6 +19,10 @@
                 </p>
             {% elif under_review %}
                 <p class="alert alert-info mb-0" role="status">{{ tr('Your payment was received and is under review.', 'আপনার পেমেন্ট পাওয়া গেছে এবং পর্যালোচনার অপেক্ষায় আছে।') }}</p>
+            {% elif payment_expired %}
+                <p class="mb-0">{{ tr('The selected check-in date has passed. Choose new dates to book this stay.', 'নির্ধারিত চেক-ইনের তারিখ পেরিয়ে গেছে। বুকিং করতে নতুন তারিখ বেছে নিন।') }}</p>
+            {% elif capacity_changed %}
+                <p class="mb-0">{{ tr('This stay no longer fits the selected guest count.', 'এই আবাসনে এখন বেছে নেওয়া সংখ্যক অতিথির জায়গা নেই।') }}</p>
             {% elif booking.status != 'pending_payment' %}
                 <p class="mb-0">{{ tr('Payment is unavailable for this booking.', 'এই বুকিংয়ের জন্য পেমেন্ট করা যাচ্ছে না।') }}</p>
             {% else %}
@@ -52,7 +56,7 @@
             {% endif %}
         </div>
         <aside class="booking-panel">
-            {% if booking.status == 'pending_payment' and booking.payment_status == 'unpaid' and not under_review and not booking.coupon_used %}
+            {% if not payment_expired and not capacity_changed and booking.status == 'pending_payment' and booking.payment_status == 'unpaid' and not under_review and not booking.coupon_used %}
                 <form class="promo-form" method="post" action="{{ url_for('payment_promo', booking_id=booking.id) }}">
                     <input type="hidden" name="csrf_token" value="{{ payment_token }}">
                     <label class="form-label" for="final-promo">{{ tr('Promo code', 'প্রোমো কোড') }}</label>
@@ -66,6 +70,7 @@
             <dl class="booking-summary">
                 <dt>{{ tr('Check-in', 'চেক-ইন') }}</dt><dd>{{ booking.checkin }}</dd>
                 <dt>{{ tr('Check-out', 'চেক-আউট') }}</dt><dd>{{ booking.checkout }}</dd>
+                <dt>{{ tr('Guests', 'অতিথি') }}</dt><dd>{{ guest_count }}</dd>
                 {% if booking.discount %}
                     <dt>{{ tr('Original price', 'মূল ভাড়া') }}</dt><dd>৳{{ '%.2f' | format(booking.original_amount) }}</dd>
                     <dt>{{ tr('Coupon discount', 'কুপন ছাড়') }}{% if booking.coupon_used %} <span class="d-block small">{{ booking.coupon_used }}</span>{% endif %}</dt><dd>−৳{{ '%.2f' | format(booking.discount) }}</dd>

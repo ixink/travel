@@ -2,6 +2,7 @@
 {% block title %}{{ tr('My Profile', 'আমার প্রোফাইল') }} | Traveller Stop{% endblock %}
 
 {% block content %}
+{% set reviewable_bookings = reviewable_booking_ids(user.id) %}
 <div class="profile-page page-space">
     <div class="container">
         <div class="row g-4">
@@ -82,6 +83,10 @@
                                         <h5 class="fw-bold mb-1">{{ booking.room.title }}</h5>
                                         <div class="small text-muted">
                                             {{ booking.checkin }} → {{ booking.checkout }}
+                                            {% if booking_guest_counts is defined %}
+                                                {% set party_size = booking_guest_counts.get(booking.id, 1) %}
+                                                · {{ party_size }} {{ tr('guest', 'জন অতিথি') if party_size == 1 else tr('guests', 'জন অতিথি') }}
+                                            {% endif %}
                                         </div>
                                     </div>
                                     <div class="text-end">
@@ -102,6 +107,12 @@
                                             <a class="d-block mt-2" href="{{ url_for('payment_page', booking_id=booking.id) }}">{{ tr('Open payment', 'পেমেন্ট করুন') }}</a>
                                         {% elif booking.status == 'confirmed' %}
                                             <span class="badge text-bg-success rounded-pill">{{ tr('Confirmed', 'নিশ্চিত') }}</span>
+                                            {% if booking.payment_status == 'paid' %}
+                                                <a class="d-block mt-2" href="{{ url_for('booking_calendar', booking_id=booking.id) }}">{{ tr('Add to calendar', 'ক্যালেন্ডারে যোগ করুন') }}</a>
+                                            {% endif %}
+                                            {% if booking.id in reviewable_bookings %}
+                                                <a class="d-block mt-2" href="{{ url_for('room_detail', room_id=booking.room_id, review_booking_id=booking.id, _anchor='write-review') }}">{{ tr('Review your stay', 'আপনার অভিজ্ঞতা জানান') }}</a>
+                                            {% endif %}
                                         {% elif booking.status == 'cancelled' %}
                                             <span class="badge text-bg-secondary rounded-pill">{{ tr('Cancelled', 'বাতিল হয়েছে') }}</span>
                                         {% else %}

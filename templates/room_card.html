@@ -7,16 +7,35 @@
 </button>
 {% endmacro %}
 
-{% macro room_card(room, distance=none, checkin='', checkout='') %}
-{% set room_url = url_for('room_detail', room_id=room.id, checkin=checkin, checkout=checkout) if checkin and checkout else url_for('room_detail', room_id=room.id) %}
+{% macro room_card(room, distance=none, checkin='', checkout='', guests=1, district_distance=false) %}
+{% set dates = {'checkin': checkin, 'checkout': checkout} if checkin and checkout else {} %}
+{% set room_url = url_for('room_detail', room_id=room.id, guests=guests if guests > 1 else none, **dates) %}
+{% set details = room_details.get(room.id) if room_details is defined else none %}
+{% set rating = ratings.get(room.id) if ratings is defined else none %}
 <article class="stay-card" data-room="{{ room.id }}">
     <a class="stay-image{% if not room.image_url %} stay-image-placeholder{% endif %}" href="{{ room_url }}" tabindex="-1" aria-hidden="true">
         <img src="{{ get_room_image(room.image_url) }}" alt="" loading="lazy" width="600" height="400">
     </a>
     {{ favourite_button(room) }}
     <div class="stay-body">
-        <p class="stay-location">{{ room.location }}{% if distance is not none %} · {{ tr('about %s km away', 'প্রায় %s কিমি দূরে') | format(distance) }}{% endif %}</p>
+        <p class="stay-location"><i class="fas fa-location-dot" aria-hidden="true"></i> {{ room.location }}</p>
         <h3><a href="{{ room_url }}">{{ room.title }}</a></h3>
+        {% if details or rating or distance is not none %}
+            <ul class="stay-facts">
+                {% if details %}
+                    {% for value, en, bn in property_types|default(()) if value == details.property_type %}
+                        <li>{{ tr(en, bn) }}</li>
+                    {% endfor %}
+                    <li>{{ tr('Up to %s guests', 'সর্বোচ্চ %s জন অতিথি') | format(details.max_guests) }}</li>
+                {% endif %}
+                {% if distance is not none %}
+                    <li>{{ tr('About %s km to district centre', 'জেলা কেন্দ্র পর্যন্ত প্রায় %s কিমি') | format(distance) if district_distance else tr('About %s km away', 'প্রায় %s কিমি দূরে') | format(distance) }}</li>
+                {% endif %}
+                {% if rating %}
+                    <li class="stay-rating"><i class="fas fa-star" aria-hidden="true"></i> {{ '%.1f'|format(rating.average) }}/5 · {{ tr('%s guest review', '%sটি অতিথি পর্যালোচনা') | format(rating.count) if rating.count == 1 else tr('%s guest reviews', '%sটি অতিথি পর্যালোচনা') | format(rating.count) }}</li>
+                {% endif %}
+            </ul>
+        {% endif %}
         <p class="stay-price"><strong>৳{{ '%.2f' | format(room.price_per_night) }}</strong> {{ tr('per night', 'প্রতি রাত') }}</p>
     </div>
 </article>

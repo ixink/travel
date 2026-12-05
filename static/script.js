@@ -29,12 +29,12 @@ function initBookingDates() {
     const checkout = document.getElementById('checkout') || document.getElementById('search-checkout');
     if (!checkin || !checkout) return;
 
-    const today = new Date();
     const estimate = document.querySelector('.stay-estimate');
-    checkin.min = toDateInputValue(today);
+    const minimumCheckin = checkin.min || toDateInputValue(new Date());
+    checkin.min = minimumCheckin;
 
     const updateCheckout = () => {
-        const earliest = checkin.value ? new Date(checkin.value + 'T00:00:00') : new Date(today);
+        const earliest = new Date((checkin.value || minimumCheckin) + 'T00:00:00');
         earliest.setDate(earliest.getDate() + 1);
         checkout.min = toDateInputValue(earliest);
         if (checkout.value && checkout.value < checkout.min) {
@@ -96,6 +96,7 @@ document.addEventListener('DOMContentLoaded', () => {
     initBookingDates();
     initImagePreview();
     initNearbySearch();
+    initDestinationSuggestions();
     initFavourites();
     initGallery();
 });
@@ -105,23 +106,28 @@ function initNearbySearch() {
         button.addEventListener('click', () => {
             const panel = button.closest('.search-panel');
             const status = panel.querySelector('.nearby-status');
+            const form = panel.querySelector('form');
             if (!navigator.geolocation) {
                 status.textContent = button.dataset.error;
                 return;
             }
+            if (!form.reportValidity()) return;
 
             button.disabled = true;
             status.textContent = button.dataset.loading;
             navigator.geolocation.getCurrentPosition(({ coords }) => {
-                const form = panel.querySelector('form');
                 const url = new URL(form.action);
                 const { latitude, longitude } = coords;
-                const fields = new FormData(form);
+                for (const [name, value] of new FormData(form)) {
+                    if (value && !['location', 'nearby', 'lat', 'lng'].includes(name)) {
+                        url.searchParams.append(name, value);
+                    }
+                }
                 url.searchParams.set('nearby', '1');
                 url.searchParams.set('lat', latitude.toFixed(1));
                 url.searchParams.set('lng', longitude.toFixed(1));
-                for (const name of ['checkin', 'checkout']) {
-                    if (fields.get(name)) url.searchParams.set(name, fields.get(name));
+                if (!url.searchParams.has('sort') || url.searchParams.get('sort') === 'recommended') {
+                    url.searchParams.set('sort', 'nearest');
                 }
                 window.location.assign(url);
             }, () => {
@@ -130,6 +136,67 @@ function initNearbySearch() {
             }, { enableHighAccuracy: false, timeout: 9000, maximumAge: 300000 });
         });
     });
+}
+
+function initDestinationSuggestions() {
+    const input = document.querySelector('[data-destination-api]');
+    if (!input?.list) return;
+    const defaults = [...input.list.options];
+    let timer;
+    let pending;
+
+    function showSuggestions(options) {
+        input.list.replaceChildren(...options);
+    }
+
+    async function loadSuggestions(query, controller) {
+        try {
+            const url = new URL(input.dataset.destinationApi, window.location.href);
+            url.searchParams.set('q', query);
+            const response = await fetch(url, { signal: controller.signal });
+            if (!response.ok) return;
+            const data = await response.json();
+            if (controller.signal.aborted || !Array.isArray(data.suggestions)) return;
+            const options = data.suggestions
+                .filter(item => typeof item?.value === 'string' && typeof item.label === 'string')
+                .slice(0, 10)
+                .map(({ value, label }) => {
+                    const option = document.createElement('option');
+                    option.value = value;
+                    if (value !== label) option.label = label;
+                    return option;
+                });
+            showSuggestions(options.length ? options : defaults);
+        } catch (error) {
+            if (error.name !== 'AbortError') showSuggestions(defaults);
+        }
+    }
+
+    input.addEventListener('input', () => {
+        clearTimeout(timer);
+        pending?.abort();
+        const query = input.value.trim();
+        if (query.length < 2) {
+            showSuggestions(defaults);
+            return;
+        }
+        pending = new AbortController();
+        const controller = pending;
+        timer = setTimeout(() => loadSuggestions(query, controller), 220);
+    });
+}
+
+function syncSavedResults(saved) {
+    if (!document.querySelector('[data-saved-results]')) return;
+    const ids = [...saved].filter(id => /^[1-9]\d{0,9}$/.test(id)).slice(0, 100);
+    const url = new URL(window.location.href);
+    const requested = url.searchParams.getAll('saved_id');
+    const requestedSet = new Set(requested);
+    if (requested.length === ids.length && ids.every(id => requestedSet.has(id))) return;
+    url.searchParams.delete('saved_id');
+    url.searchParams.delete('page');
+    for (const id of ids) url.searchParams.append('saved_id', id);
+    window.location.replace(url);
 }
 
 function initFavourites() {
@@ -187,6 +254,7 @@ function initFavourites() {
     });
 
     saved = readSaved();
+    syncSavedResults(saved);
     render();
 }
 

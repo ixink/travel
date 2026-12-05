@@ -1,22 +1,125 @@
-{% macro search_form(location='', checkin='', checkout='', compact=false) %}
+{% set trip_styles = (
+    ('family', tr('Family trips', 'পরিবারের ভ্রমণ'), tr('Room for everyone', 'সবার জন্য জায়গা'), 'people-group'),
+    ('work', tr('Work trips', 'কাজের ভ্রমণ'), tr('Stays suited to working', 'কাজের উপযোগী আবাসন'), 'briefcase'),
+    ('budget', tr('On a budget', 'সাশ্রয়ী ভ্রমণ'), tr('Lower nightly rates', 'কম রাতের ভাড়া'), 'tag'),
+    ('quiet', tr('Quiet breaks', 'শান্ত অবকাশ'), tr('A slower pace', 'অবসরের আবাসন'), 'leaf')
+) %}
+
+{% macro search_form(location='', checkin='', checkout='', compact=false, filters=none, origin=none, nearby=false) %}
+{% set state = filters or {} %}
+{% set advanced = compact and filters is not none %}
+{% set active_count = [
+    state.get('property_type'),
+    state.get('min_price') not in (none, '') or state.get('max_price') not in (none, ''),
+    state.get('amenities'),
+    state.get('trip'),
+    state.get('sort', 'recommended') != 'recommended',
+    nearby and state.get('radius', 100) != 100
+] | select | list | length %}
 <div class="search-panel{% if compact %} search-panel-compact{% endif %}">
-    <form class="travel-search" action="{{ url_for('rooms_page') }}" method="get" role="search">
-        <div class="search-field search-destination">
-            <label for="search-location">{{ tr('Destination', 'গন্তব্য') }}</label>
-            <input id="search-location" name="location" type="search" value="{{ location }}" maxlength="100"
-                   placeholder="{{ tr('City, area, or stay', 'শহর, এলাকা বা আবাসন') }}">
+    <form action="{{ url_for('rooms_page') }}" method="get" role="search">
+        {% if origin %}
+            <input type="hidden" name="nearby" value="1">
+            <input type="hidden" name="lat" value="{{ '%.1f'|format(origin[0]) }}">
+            <input type="hidden" name="lng" value="{{ '%.1f'|format(origin[1]) }}">
+        {% endif %}
+        <div class="travel-search">
+            <div class="search-field search-destination">
+                <label for="search-location">{{ tr('Destination', 'গন্তব্য') }}</label>
+                <input id="search-location" name="location" type="search" value="{{ location }}" maxlength="100"
+                       list="destination-suggestions" autocomplete="off"
+                       data-destination-api="{{ url_for('destination_suggestions') }}"
+                       placeholder="{{ tr('City, area, or stay', 'শহর, এলাকা বা আবাসন') }}">
+                <datalist id="destination-suggestions">
+                    {% for place in ('Dhaka', 'Bandarban', 'Sylhet', "Cox's Bazar", 'Rangamati') %}
+                        <option value="{{ place }}"></option>
+                    {% endfor %}
+                </datalist>
+            </div>
+            <div class="search-field">
+                <label for="search-checkin">{{ tr('Check-in', 'চেক-ইন') }}</label>
+                <input id="search-checkin" name="checkin" type="date" value="{{ checkin }}">
+            </div>
+            <div class="search-field">
+                <label for="search-checkout">{{ tr('Check-out', 'চেক-আউট') }}</label>
+                <input id="search-checkout" name="checkout" type="date" value="{{ checkout }}">
+            </div>
+            <div class="search-field">
+                <label for="search-guests">{{ tr('Guests', 'অতিথি') }}</label>
+                <select id="search-guests" name="guests">
+                    {% for count in range(1, (max_guests|default(20)) + 1) %}
+                        <option value="{{ count }}" {% if state.get('guests', 1)|int == count %}selected{% endif %}>{{ count }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <button class="btn btn-primary search-submit" type="submit">
+                <i class="fas fa-search" aria-hidden="true"></i> {{ tr('Search stays', 'আবাসন খুঁজুন') }}
+            </button>
         </div>
-        <div class="search-field">
-            <label for="search-checkin">{{ tr('Check-in', 'চেক-ইন') }}</label>
-            <input id="search-checkin" name="checkin" type="date" value="{{ checkin }}">
-        </div>
-        <div class="search-field">
-            <label for="search-checkout">{{ tr('Check-out', 'চেক-আউট') }}</label>
-            <input id="search-checkout" name="checkout" type="date" value="{{ checkout }}">
-        </div>
-        <button class="btn btn-primary search-submit" type="submit">
-            <i class="fas fa-search" aria-hidden="true"></i> {{ tr('Search stays', 'আবাসন খুঁজুন') }}
-        </button>
+        {% if advanced %}
+            <details class="search-filters">
+                <summary>
+                    <i class="fas fa-sliders" aria-hidden="true"></i> {{ tr('Filters and sort', 'ফিল্টার ও সাজানো') }}
+                    {% if active_count %}<span class="search-filter-count">{{ tr('%s active', '%sটি সক্রিয়') | format(active_count) }}</span>{% endif %}
+                </summary>
+                <div class="search-filter-grid">
+                    <div>
+                        <label for="search-type">{{ tr('Property type', 'আবাসনের ধরন') }}</label>
+                        <select id="search-type" class="form-select" name="property_type">
+                            <option value="">{{ tr('Any type', 'সব ধরন') }}</option>
+                            {% for value, en, bn in property_types|default(()) %}
+                                <option value="{{ value }}"{% if state.get('property_type') == value %} selected{% endif %}>{{ tr(en, bn) }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div>
+                        <label for="search-trip">{{ tr('Trip style', 'ভ্রমণের ধরন') }}</label>
+                        <select id="search-trip" class="form-select" name="trip">
+                            <option value="">{{ tr('Any trip', 'সব ধরনের ভ্রমণ') }}</option>
+                            {% for value, name, description, icon in trip_styles %}
+                                <option value="{{ value }}"{% if state.get('trip') == value %} selected{% endif %}>{{ name }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div>
+                        <label for="search-min-price">{{ tr('Minimum nightly price (৳)', 'প্রতি রাতের সর্বনিম্ন ভাড়া (৳)') }}</label>
+                        <input id="search-min-price" class="form-control" name="min_price" type="number" min="0" step=".01" inputmode="decimal"
+                               value="{{ state.get('min_price', '') if state.get('min_price') is not none else '' }}" placeholder="{{ tr('No minimum', 'সর্বনিম্ন নেই') }}">
+                    </div>
+                    <div>
+                        <label for="search-max-price">{{ tr('Maximum nightly price (৳)', 'প্রতি রাতের সর্বোচ্চ ভাড়া (৳)') }}</label>
+                        <input id="search-max-price" class="form-control" name="max_price" type="number" min="0" step=".01" inputmode="decimal"
+                               value="{{ state.get('max_price', '') if state.get('max_price') is not none else '' }}" placeholder="{{ tr('No maximum', 'সর্বোচ্চ নেই') }}">
+                    </div>
+                    <div>
+                        <label for="search-sort">{{ tr('Sort by', 'সাজান') }}</label>
+                        <select id="search-sort" class="form-select" name="sort">
+                            {% for value, en, bn in sort_options if nearby or value != 'nearest' %}
+                                <option value="{{ value }}"{% if state.get('sort') == value %} selected{% endif %}>{{ tr(en, bn) }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div>
+                        <label for="search-radius">{{ tr('Nearby distance (km)', 'কাছের দূরত্ব (কিমি)') }}</label>
+                        <input id="search-radius" class="form-control" name="radius" type="number" min="10" max="200" step="1" inputmode="numeric" value="{{ state.get('radius', 100) }}">
+                    </div>
+                </div>
+                {% if amenity_options %}
+                    <fieldset class="search-amenities">
+                        <legend>{{ tr('Amenities', 'সুযোগ-সুবিধা') }}</legend>
+                        <div>
+                            {% for value, en, bn in amenity_options %}
+                                <label class="search-amenity">
+                                    <input type="checkbox" class="form-check-input" name="amenities" value="{{ value }}"{% if value in state.get('amenities', ()) %} checked{% endif %}>
+                                    {{ tr(en, bn) }}
+                                </label>
+                            {% endfor %}
+                        </div>
+                    </fieldset>
+                {% endif %}
+                <button class="btn btn-outline-primary" type="submit">{{ tr('Apply filters', 'ফিল্টার প্রয়োগ করুন') }}</button>
+            </details>
+        {% endif %}
     </form>
     <div class="search-tools">
         <button class="nearby-button" type="button" data-nearby

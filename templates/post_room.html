@@ -57,13 +57,13 @@
                                 <div class="mb-4">
                                     <label class="form-label fw-bold small text-uppercase text-secondary">{{ tr('Room Title', 'কক্ষের নাম') }}</label>
                                     <input type="text" name="title" class="form-control form-control-lg" 
-                                           placeholder="e.g. Modern Studio with Balcony in Gulshan" required>
+                                           placeholder="e.g. Modern Studio with Balcony in Gulshan" maxlength="200" value="{{ request.form.get('title', '') }}" required>
                                 </div>
 
                                 <div class="mb-4">
                                     <label class="form-label fw-bold small text-uppercase text-secondary">{{ tr('Description', 'বিবরণ') }}</label>
                                     <textarea name="description" class="form-control" rows="4" 
-                                              placeholder="Tell guests about your place, location, and what makes it special..." required></textarea>
+                                              placeholder="Tell guests about your place, location, and what makes it special..." maxlength="5000" required>{{ request.form.get('description', '') }}</textarea>
                                 </div>
 
                                 <div class="row g-3 mb-4">
@@ -72,7 +72,7 @@
                                         <div class="input-group">
                                             <span class="input-group-text bg-light border-end-0"><i class="fas fa-map-marker-alt text-primary"></i></span>
                                             <input type="text" name="location" class="form-control form-control-lg border-start-0 ps-0" 
-                                                   placeholder="Gulshan, Dhaka" required>
+                                                   placeholder="Gulshan, Dhaka" maxlength="200" value="{{ request.form.get('location', '') }}" required>
                                         </div>
                                     </div>
                                     <div class="col-md-6">
@@ -80,7 +80,7 @@
                                         <div class="input-group">
                                             <span class="input-group-text bg-light border-end-0 fw-bold">৳</span>
                                             <input type="number" name="price" class="form-control form-control-lg border-start-0 ps-0" 
-                                                   placeholder="2500" min="500" step="50" required>
+                                                   placeholder="2500" min="0.01" max="1000000" step="0.01" value="{{ request.form.get('price', '') }}" required>
                                         </div>
                                     </div>
                                 </div>
@@ -88,13 +88,15 @@
                                 <div class="row g-3 mb-4">
                                     <div class="col-md-6">
                                         <label class="form-label fw-bold small text-uppercase text-secondary">{{ tr('Available From', 'যে তারিখ থেকে খালি') }}</label>
-                                        <input type="date" name="available_from" class="form-control form-control-lg" required>
+                                        <input type="date" name="available_from" class="form-control form-control-lg" value="{{ request.form.get('available_from', '') }}" required>
                                     </div>
                                     <div class="col-md-6">
                                         <label class="form-label fw-bold small text-uppercase text-secondary">{{ tr('Available Until', 'যে তারিখ পর্যন্ত খালি') }}</label>
-                                        <input type="date" name="available_to" class="form-control form-control-lg" required>
+                                        <input type="date" name="available_to" class="form-control form-control-lg" value="{{ request.form.get('available_to', '') }}" required>
                                     </div>
                                 </div>
+
+                                {% include 'room_discovery_fields.html' %}
 
                                 <h5 class="fw-bold text-dark mb-4 border-bottom pb-2 mt-5">{{ tr('Photos & Amenities', 'ছবি ও সুযোগ-সুবিধা') }}</h5>
 
@@ -125,7 +127,7 @@
                                         {% for name, icon in all_amenities %}
                                         <div class="col-md-4 col-6">
                                             <div class="amenity-checkbox p-2 border rounded-3 text-center transition">
-                                                <input type="checkbox" name="amenities" value="{{ name }}" id="amenity_{{ loop.index }}" class="btn-check">
+                                                <input type="checkbox" name="amenities" value="{{ name }}" id="amenity_{{ loop.index }}" class="btn-check" {% if name in request.form.getlist('amenities') %}checked{% endif %}>
                                                 <label class="btn btn-outline-light text-dark border-0 w-100 d-flex flex-column align-items-center gap-1" for="amenity_{{ loop.index }}">
                                                     <i class="fas fa-{{ icon }} fs-5"></i>
                                                     <span class="small">{{ name }}</span>

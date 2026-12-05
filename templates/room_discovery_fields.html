@@ -1,0 +1,41 @@
+{% if discovery_ready %}
+    {% set defaults = {
+        'property_type': room_metadata.property_type if room_metadata else 'other',
+        'max_guests': room_metadata.max_guests if room_metadata else 1,
+        'latitude': room_metadata.latitude if room_metadata and room_metadata.latitude is not none else '',
+        'longitude': room_metadata.longitude if room_metadata and room_metadata.longitude is not none else '',
+    } %}
+    <fieldset class="row g-3 mb-4">
+        <legend class="h5 fw-bold">{{ tr('Property and guest capacity', 'আবাসনের ধরন ও অতিথি ধারণক্ষমতা') }}</legend>
+        <div class="col-sm-7">
+            <label for="property-type" class="form-label fw-bold">{{ tr('Property type', 'আবাসনের ধরন') }}</label>
+            <select id="property-type" name="property_type" class="form-select" required>
+                {% for slug, english, bangla in property_types %}
+                    <option value="{{ slug }}" {% if request.form.get('property_type', defaults.property_type) == slug %}selected{% endif %}>{{ tr(english, bangla) }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="col-sm-5">
+            <label for="max-guests" class="form-label fw-bold">{{ tr('Maximum guests', 'সর্বোচ্চ অতিথি') }}</label>
+            <input type="number" id="max-guests" name="max_guests" class="form-control" min="1" max="{{ max_guests_limit }}" step="1"
+                   value="{{ request.form.get('max_guests', defaults.max_guests) }}" required>
+        </div>
+    </fieldset>
+    <fieldset class="row g-3 mb-4" aria-describedby="room-location-help">
+        <legend class="h5 fw-bold mb-0">{{ tr('Approximate map location (optional)', 'আনুমানিক মানচিত্র অবস্থান (ঐচ্ছিক)') }}</legend>
+        <p class="small text-muted mb-0" id="room-location-help">{{ tr(
+            'Use coordinates for the neighborhood or town center. If provided, both coordinates are rounded and shown publicly.',
+            'এলাকা বা শহরের কেন্দ্রের স্থানাঙ্ক দিন। দিলে দুটি স্থানাঙ্কই আনুমানিক করে সবার জন্য দেখানো হবে।'
+        ) }}</p>
+        <div class="col-sm-6">
+            <label for="room-latitude" class="form-label">{{ tr('Latitude', 'অক্ষাংশ') }}</label>
+            <input type="number" id="room-latitude" name="latitude" class="form-control" min="-90" max="90" step="any"
+                   value="{{ request.form.get('latitude', defaults.latitude) }}">
+        </div>
+        <div class="col-sm-6">
+            <label for="room-longitude" class="form-label">{{ tr('Longitude', 'দ্রাঘিমাংশ') }}</label>
+            <input type="number" id="room-longitude" name="longitude" class="form-control" min="-180" max="180" step="any"
+                   value="{{ request.form.get('longitude', defaults.longitude) }}">
+        </div>
+    </fieldset>
+{% endif %}

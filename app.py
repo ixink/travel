@@ -17,7 +17,7 @@ from flask import Flask, render_template, request, redirect, url_for, flash, ses
 from werkzeug.exceptions import HTTPException
 from werkzeug.security import generate_password_hash, check_password_hash
 from werkzeug.middleware.proxy_fix import ProxyFix
-from sqlalchemy import false, func, insert, or_, select
+from sqlalchemy import false, func, insert, literal, or_, select
 from sqlalchemy.exc import IntegrityError
 from flask_wtf.csrf import generate_csrf, validate_csrf
 from wtforms.validators import ValidationError
@@ -30,13 +30,25 @@ from account_recovery import (
     delivery_available, make_reset_token, read_reset_token, reset_token_matches, send_reset_email,
 )
 from extensions import db
+from reviews import (
+    RoomReview, dhaka_today, register_reviews, room_reviews_ready, room_review_summaries, unreviewed_bookings,
+)
+from room_discovery import (
+    MAX_GUESTS, PROPERTY_TYPES, BookingGuestCount, RoomDetails, booking_guest_counts, details_for_room,
+    normalise_guest_count, room_details_ready, room_discovery_values,
+)
+from travel_calendar import stay_calendar
 from uddoktapay import checkout_url, gateway_request, payment_amount
 from wallet import (
     MAX_TOPUP_MINOR, MIN_TOPUP_MINOR, WalletAccount, WalletEntry, WalletError, WalletTopUp,
     amount_to_minor, post_wallet_entry, refund_payment_to_wallet, wallet_balance, wallet_insert,
     wallet_money, wallet_schema_ready,
 )
-from travel_search import district_centre, distance_km, nearby_origin, place_aliases, search_dates
+from travel_search import (
+    AMENITY_OPTIONS, MAX_PAGE, PAGE_SIZE, SORT_OPTIONS, TRIP_OPTIONS, bounded_int,
+    destination_suggestions as known_destination_suggestions, matching_places, nearby_origin,
+    normalize_place, ranked_rooms, saved_room_ids, search_dates, search_filters,
+)
 
 # ===================== CONFIGURATION =====================
 load_dotenv()
@@ -321,6 +333,7 @@ THEME_FILES = {
     'logo.png',
     'fonts/dm-sans.woff2',
     'images/google.svg',
+    'images/brand-logo.png',
     'images/social/facebook.svg',
     'images/social/instagram.svg',
     'images/social/linkedin.svg',
@@ -579,10 +592,20 @@ def sitemap():
     return document, 200, {'Content-Type': 'application/xml; charset=utf-8'}
 
 
+def room_summary_context(rooms):
+    ids = [room.id for room in rooms]
+    details = db.session.scalars(select(RoomDetails).where(RoomDetails.room_id.in_(ids))) if ids and room_details_ready() else []
+    return {
+        'room_details': {detail.room_id: detail for detail in details},
+        'ratings': room_review_summaries(ids),
+        'property_types': PROPERTY_TYPES,
+    }
+
+
 @app.route('/')
 def index():
-    featured = Room.query.order_by(Room.created_at.desc()).limit(8).all()
-    return render_template('index.html', featured_rooms=featured)
+    featured = Room.query.order_by(Room.created_at.desc(), Room.id.desc()).limit(8).all()
+    return render_template('index.html', featured_rooms=featured, **room_summary_context(featured))
 
 def available_rooms(query, checkin, checkout):
     return query.filter(
@@ -595,52 +618,245 @@ def available_rooms(query, checkin, checkout):
     )
 
 
-@app.route('/rooms')
+@app.get('/api/destinations')
+def destination_suggestions():
+    term = request.args.get('q', '').strip()[:100]
+    if len(normalize_place(term)) < 2:
+        return jsonify(suggestions=[])
+
+    suggestions = known_destination_suggestions(term, site_language())
+    seen = {normalize_place(item['value']) for item in suggestions}
+    if len(suggestions) < 8:
+        matches = (
+            db.session.query(Room.title, Room.location)
+            .filter(or_(
+                Room.title.icontains(term, autoescape=True),
+                Room.location.icontains(term, autoescape=True),
+            ))
+            .order_by(Room.created_at.desc(), Room.id.desc())
+            .limit(24)
+        )
+        for title, location in matches:
+            for kind, label in (('destination', location), ('stay', title)):
+                normalized = normalize_place(label)
+                if normalized not in seen and normalize_place(term) in normalized:
+                    suggestions.append({'label': label, 'value': label, 'kind': kind})
+                    seen.add(normalized)
+                    if len(suggestions) == 8:
+                        return jsonify(suggestions=suggestions)
+    return jsonify(suggestions=suggestions)
+
+
+@app.get('/rooms')
 def rooms_page():
     location = request.args.get('location', '').strip()[:100]
-    checkin = request.args.get('checkin', '')
-    checkout = request.args.get('checkout', '')
-    dates = search_dates(checkin, checkout)
+    checkin = request.args.get('checkin', '')[:10]
+    checkout = request.args.get('checkout', '')[:10]
+    dates = search_dates(request.args.get('checkin'), request.args.get('checkout'))
+    if dates and dates[0] < dhaka_today().isoformat():
+        dates = None
+
     nearby = request.args.get('nearby') == '1'
     origin = nearby_origin(request.args.get('lat'), request.args.get('lng')) if nearby else None
     saved = request.args.get('saved') == '1'
-    query = Room.query.order_by(Room.created_at.desc(), Room.id.desc())
+    saved_ids = saved_room_ids(request.args) if saved else ()
+    page = bounded_int(request.args.get('page'), 1, 1, MAX_PAGE)
+    filters = search_filters(request.args, PROPERTY_TYPES, MAX_GUESTS)
+    params = {
+        name: value for name, value in filters.items()
+        if value != '' and value != () and (name != 'radius' or nearby or value != 100)
+    }
+    params.update({name: value for name, value in (
+        ('location', location), ('checkin', checkin), ('checkout', checkout),
+    ) if value})
+    if nearby:
+        params['nearby'] = 1
+    if origin:
+        params['lat'], params['lng'] = origin
+    if saved:
+        params.update(saved=1, saved_id=saved_ids)
 
-    if location:
-        query = query.filter(or_(
-            *(Room.location.icontains(alias, autoescape=True) for alias in place_aliases(location)),
-            Room.title.icontains(location, autoescape=True),
-        ))
+    # A directly entered URL may contain more precision than the browser
+    # form sends. Keep only the coarse coordinates in the rendered URL.
+    requested_coordinates = request.args.getlist('lat'), request.args.getlist('lng')
+    rounded_coordinates = tuple([f'{value:.1f}'] for value in origin) if origin else ([], [])
+    if requested_coordinates != rounded_coordinates:
+        response = redirect(url_for('rooms_page', page=page, **params))
+        response.headers['Cache-Control'] = 'private, no-store'
+        response.headers['Referrer-Policy'] = 'no-referrer'
+        return response
+
+    aliases, fuzzy_aliases = matching_places(location)
+    query = Room.query
     if dates:
         query = available_rooms(query, *dates)
+    if saved:
+        query = query.filter(Room.id.in_(saved_ids))
+    if filters['min_price'] != '':
+        query = query.filter(Room.price_per_night >= float(filters['min_price']))
+    if filters['max_price'] != '':
+        query = query.filter(Room.price_per_night <= float(filters['max_price']))
 
-    rooms = query.all()
-    distances = {}
-    if origin:
-        for room in rooms:
-            centre = district_centre(room.location)
-            if centre:
-                distances[room.id] = distance_km(origin, centre)
-        rooms = sorted(
-            (room for room in rooms if room.id in distances and distances[room.id] <= 100),
-            key=lambda room: distances[room.id],
+    details_ready = room_details_ready()
+    if details_ready:
+        query = query.outerjoin(RoomDetails, RoomDetails.room_id == Room.id)
+        property_type = RoomDetails.property_type
+        capacity = func.coalesce(RoomDetails.max_guests, 1)
+        latitude, longitude = RoomDetails.latitude, RoomDetails.longitude
+        if filters['guests'] > 1:
+            query = query.filter(capacity >= filters['guests'])
+        if filters['property_type']:
+            query = query.filter(property_type == filters['property_type'])
+    else:
+        property_type, capacity = literal(None), literal(1)
+        latitude = longitude = literal(None)
+        if filters['guests'] > 1 or filters['property_type']:
+            query = query.filter(false())
+
+    if room_reviews_ready():
+        summaries = (
+            db.session.query(
+                RoomReview.room_id,
+                func.avg(RoomReview.rating).label('average'),
+                func.count(RoomReview.id).label('total'),
+            )
+            .group_by(RoomReview.room_id)
+            .subquery()
         )
+        query = query.outerjoin(summaries, summaries.c.room_id == Room.id)
+        rating = func.coalesce(summaries.c.average, 0)
+        rating_count = func.coalesce(summaries.c.total, 0)
+    else:
+        rating = rating_count = literal(0)
 
-    return render_template(
+    if aliases or origin or filters['amenities'] or filters['trip']:
+        rows = query.with_entities(
+            Room.id, Room.title, Room.location, Room.price_per_night, Room.created_at, Room.amenities,
+            property_type.label('property_type'), capacity.label('capacity'),
+            latitude.label('latitude'), longitude.label('longitude'),
+            rating.label('rating'), rating_count.label('rating_count'),
+        ).yield_per(200)
+        matches, total_results = ranked_rooms(rows, aliases, fuzzy_aliases, origin, filters, page)
+    else:
+        order = {
+            'recommended': (rating.desc(), rating_count.desc()),
+            'price_asc': (Room.price_per_night.asc(),),
+            'price_desc': (Room.price_per_night.desc(),),
+            'rating': (rating.desc(), rating_count.desc()),
+        }.get(filters['sort'], ())
+        total_results = query.with_entities(Room.id).count()
+        rows = (
+            query.with_entities(Room.id, rating, rating_count)
+            .order_by(*order, Room.created_at.desc().nulls_last(), Room.id.desc())
+            .offset((page - 1) * PAGE_SIZE).limit(PAGE_SIZE)
+        )
+        matches = [(room_id, None, False, average, count) for room_id, average, count in rows]
+
+    ids = [match[0] for match in matches]
+    room_by_id = {room.id: room for room in Room.query.filter(Room.id.in_(ids))} if ids else {}
+    room_details = {
+        detail.room_id: detail for detail in RoomDetails.query.filter(RoomDetails.room_id.in_(ids))
+    } if ids and details_ready else {}
+    rooms = [room_by_id[room_id] for room_id in ids if room_id in room_by_id]
+    distances = {room_id: distance for room_id, distance, _, _, _ in matches if distance is not None}
+    distance_approximate = {room_id for room_id, _, approximate, _, _ in matches if approximate}
+    ratings = {
+        room_id: {'average': float(average), 'count': count}
+        for room_id, _, _, average, count in matches if count
+    }
+
+    response = make_response(render_template(
         'rooms.html', rooms=rooms, location=location, checkin=checkin, checkout=checkout,
         invalid_dates=bool(checkin or checkout) and not dates, nearby=nearby,
-        origin=origin, distances=distances, saved=saved,
+        origin=origin, distances=distances, distance_approximate=distance_approximate, saved=saved,
+        filters=filters, property_types=PROPERTY_TYPES, amenity_options=AMENITY_OPTIONS,
+        sort_options=SORT_OPTIONS, trip_options=TRIP_OPTIONS, max_guests=MAX_GUESTS,
+        room_details=room_details, ratings=ratings, total_results=total_results, page=page,
+        previous_url=url_for('rooms_page', page=page - 1, **params) if page > 1 else None,
+        next_url=url_for('rooms_page', page=page + 1, **params)
+        if page < MAX_PAGE and page * PAGE_SIZE < total_results else None,
+    ))
+    if nearby or saved:
+        response.headers['Cache-Control'] = 'private, no-store'
+        response.headers['Referrer-Policy'] = 'no-referrer'
+    return response
+
+
+@app.get('/rooms/compare')
+def compare_stays():
+    ids = list(dict.fromkeys(
+        int(value) for value in request.args.getlist('room')[:3]
+        if re.fullmatch(r'[1-9][0-9]{0,8}', value)
+    ))
+    rooms_by_id = {
+        room.id: room for room in Room.query.filter(Room.id.in_(ids)).all()
+    } if ids else {}
+    rooms = [rooms_by_id[room_id] for room_id in ids if room_id in rooms_by_id]
+    dates = search_dates(request.args.get('checkin'), request.args.get('checkout'))
+    guests = request.args.get('guests', 1, type=int)
+    guests = guests if 1 <= guests <= MAX_GUESTS else 1
+    nights = 0
+    available = set()
+    if dates and rooms:
+        start, end = (datetime.fromisoformat(day).date() for day in dates)
+        nights = (end - start).days
+        if start >= datetime.now(ZoneInfo('Asia/Dhaka')).date():
+            available = {room.id for room in available_rooms(Room.query.filter(Room.id.in_(ids)), *dates)}
+
+    return render_template(
+        'compare_stays.html', rooms=rooms, dates=dates, guests=guests, nights=nights, available=available,
+        **room_summary_context(rooms),
     )
 
 
 @app.route('/room/<int:room_id>')
 def room_detail(room_id):
     room = db.session.get(Room, room_id)
-    if not room: return redirect(url_for('rooms_page'))
+    if not room:
+        return redirect(url_for('rooms_page'))
+
+    details = details_for_room(room_id)
+    capacity = details.max_guests if details else 1
+    property_type = next((
+        tr(english, bangla) for slug, english, bangla in PROPERTY_TYPES
+        if details and details.property_type == slug
+    ), None)
+    try:
+        guests = normalise_guest_count(request.args.get('guests'))
+    except ValueError:
+        guests = 1
+    guests = guests if guests <= capacity else 1
+
+    today = dhaka_today().isoformat()
+    dates = search_dates(request.args.get('checkin'), request.args.get('checkout'))
+    dates = dates if dates and dates[0] >= today else None
+    nights = (datetime.fromisoformat(dates[1]) - datetime.fromisoformat(dates[0])).days if dates else 0
+    estimate = payment_amount(room.price_per_night * nights) if nights else None
+    available_for_dates = not dates or available_rooms(Room.query.filter_by(id=room_id), *dates).first() is not None
+
+    summary = room_review_summaries([room_id]).get(room_id)
+    review_total = summary['count'] if summary else 0
+    reviews_per_page = 8
+    review_pages = (review_total + reviews_per_page - 1) // reviews_per_page
+    review_page = max(1, min(request.args.get('review_page', 1, type=int), review_pages))
+    reviews = db.session.scalars(
+        select(RoomReview).where(RoomReview.room_id == room_id)
+        .order_by(RoomReview.created_at.desc(), RoomReview.id.desc())
+        .offset((review_page - 1) * reviews_per_page).limit(reviews_per_page),
+    ).all() if review_total else []
+    user = get_user_by_id(session.get('user_id'))
+    eligible_bookings = unreviewed_bookings(Booking, Room, user.id, room_id) if user and not user.blocked else []
+    preferred_booking = request.args.get('review_booking_id', type=int)
+    review_booking = next((booking for booking in eligible_bookings if booking.id == preferred_booking), None)
+
     return render_template(
-        'room_detail.html', room=room,
-        dates=search_dates(request.args.get('checkin'), request.args.get('checkout')),
+        'room_detail.html', room=room, property_type=property_type, capacity=capacity,
+        today=today, dates=dates, guests=guests, nights=nights, estimate=estimate,
+        available_for_dates=available_for_dates, review_summary=summary, reviews=reviews,
+        review_booking=review_booking or (eligible_bookings[0] if eligible_bookings else None),
+        review_page=review_page, review_pages=review_pages,
     )
+
 
 @app.route('/post-room', methods=['GET', 'POST'])
 def post_room():
@@ -651,12 +867,18 @@ def post_room():
         flash(tr('Please complete your profile first.', 'আগে আপনার প্রোফাইল পূরণ করুন।'), 'warning')
         return redirect(url_for('profile'))
 
+    discovery_ready = room_details_ready()
     if request.method == 'POST':
         verify_form_csrf()
         try:
             values = room_form_values()
+            metadata = room_discovery_values(request.form) if discovery_ready else None
             img = save_uploaded_file(request.files.get('room_image'), 'room')
-            db.session.add(Room(owner_id=user.id, image_url=img, **values))
+            room = Room(owner_id=user.id, image_url=img, **values)
+            db.session.add(room)
+            if metadata is not None:
+                db.session.flush()
+                db.session.add(RoomDetails(room_id=room.id, **metadata))
             db.session.commit()
             flash(tr('Room posted successfully!', 'কক্ষ যোগ করা হয়েছে।'), 'success')
             return redirect(url_for('profile'), code=303)
@@ -667,7 +889,10 @@ def post_room():
             db.session.rollback()
             logger.exception('Room could not be posted')
             flash(tr('Could not save the listing.', 'আবাসনটি সংরক্ষণ করা যায়নি।'), 'danger')
-    return render_template('post_room.html')
+    return render_template(
+        'post_room.html', discovery_ready=discovery_ready, room_metadata=None,
+        property_types=PROPERTY_TYPES, max_guests_limit=MAX_GUESTS,
+    )
 
 
 @app.route('/edit-room/<int:room_id>', methods=['GET', 'POST'])
@@ -678,15 +903,27 @@ def edit_room(room_id):
     room = db.session.get(Room, room_id, with_for_update=request.method == 'POST')
     if not room or room.owner_id != user.id:
         abort(404)
+    discovery_ready = room_details_ready()
+    room_metadata = db.session.get(RoomDetails, room.id) if discovery_ready else None
     if request.method == 'POST':
         verify_form_csrf()
         try:
             values = room_form_values()
+            metadata = (
+                room_discovery_values(request.form)
+                if discovery_ready and 'property_type' in request.form else None
+            )
             img = save_uploaded_file(request.files.get('room_image'), 'room')
             for field, value in values.items():
                 setattr(room, field, value)
             if img:
                 room.image_url = img
+            if metadata is not None:
+                if room_metadata is None:
+                    db.session.add(RoomDetails(room_id=room.id, **metadata))
+                else:
+                    for field, value in metadata.items():
+                        setattr(room_metadata, field, value)
             db.session.commit()
             flash(tr('Room updated successfully!', 'কক্ষের তথ্য হালনাগাদ হয়েছে।'), 'success')
             return redirect(url_for('profile'), code=303)
@@ -697,7 +934,10 @@ def edit_room(room_id):
             db.session.rollback()
             logger.exception('Room could not be edited')
             flash(tr('Could not update the listing.', 'আবাসনের তথ্য হালনাগাদ করা যায়নি।'), 'danger')
-    return render_template('edit_room.html', room=room)
+    return render_template(
+        'edit_room.html', room=room, discovery_ready=discovery_ready, room_metadata=room_metadata,
+        property_types=PROPERTY_TYPES, max_guests_limit=MAX_GUESTS,
+    )
 
 
 @app.post('/delete-room/<int:room_id>')
@@ -713,6 +953,10 @@ def delete_room(room_id):
         flash(tr('A listing with booking history cannot be deleted.', 'বুকিংয়ের ইতিহাস থাকলে আবাসন মুছে ফেলা যায় না।'), 'warning')
         return redirect(url_for('profile'), code=303)
     try:
+        room_metadata = details_for_room(room_id)
+        if room_metadata is not None:
+            db.session.delete(room_metadata)
+            db.session.flush()
         db.session.delete(room)
         db.session.commit()
         flash(tr('Room deleted!', 'কক্ষ মুছে ফেলা হয়েছে।'), 'success')
@@ -768,14 +1012,28 @@ def apply_booking_promo(booking, code, offer=None):
 
 @app.route('/book/<int:room_id>', methods=['POST'])
 def book_room(room_id):
-    if 'user_id' not in session: return redirect(url_for('login'))
+    dates = search_dates(request.form.get('checkin'), request.form.get('checkout'))
+    try:
+        guests = normalise_guest_count(request.form.get('guests'))
+    except ValueError:
+        guests = None
+    if 'user_id' not in session:
+        destination = url_for(
+            'room_detail', room_id=room_id, guests=guests,
+            checkin=dates[0] if dates else None, checkout=dates[1] if dates else None,
+        )
+        return redirect(url_for('login', next=destination))
+
     verify_form_csrf()
     user = get_user_by_id(session['user_id'])
     if not user or user.blocked or not is_profile_complete(user):
         flash(tr('Please complete your profile first.', 'আগে আপনার প্রোফাইল পূরণ করুন।'), 'warning')
         return redirect(url_for('profile'))
 
-    dates = search_dates(request.form.get('checkin'), request.form.get('checkout'))
+    if guests is None:
+        flash(tr('Choose a valid number of guests.', 'অতিথির সঠিক সংখ্যা বেছে নিন।'), 'warning')
+        return redirect(url_for('room_detail', room_id=room_id))
+
     if not dates or dates[0] < datetime.now(ZoneInfo('Asia/Dhaka')).date().isoformat():
         flash(tr('Choose future stay dates with check-out after check-in.', 'আজ থেকে পরবর্তী তারিখ বেছে নিন এবং চেক-ইনের পর চেক-আউট দিন।'), 'warning')
         return redirect(url_for('room_detail', room_id=room_id))
@@ -786,6 +1044,18 @@ def book_room(room_id):
     if not room:
         flash(tr('This stay is unavailable for those dates.', 'এই তারিখগুলোতে এই আবাসনটি খালি নেই।'), 'warning')
         return redirect(url_for('room_detail', room_id=room_id))
+
+    if room.owner_id == user.id:
+        flash(tr('You cannot reserve your own listing.', 'আপনার নিজের আবাসন বুক করতে পারবেন না।'), 'warning')
+        return redirect(url_for('room_detail', room_id=room_id))
+
+    discovery_ready = room_details_ready()
+    metadata = db.session.get(RoomDetails, room.id) if discovery_ready else None
+    capacity = metadata.max_guests if metadata else 1
+    if guests > capacity:
+        flash(tr('This listing cannot accommodate the selected number of guests.',
+                 'এই আবাসনে বেছে নেওয়া সংখ্যক অতিথি থাকতে পারবেন না।'), 'warning')
+        return redirect(url_for('room_detail', room_id=room_id, checkin=ci, checkout=co, guests=capacity))
 
     total = payment_amount(room.price_per_night * nights)
     if total is None:
@@ -800,6 +1070,8 @@ def book_room(room_id):
         db.session.get(User, user.id, with_for_update=True)
         db.session.add(booking)
         db.session.flush()
+        if discovery_ready:
+            db.session.add(BookingGuestCount(booking_id=booking.id, guest_count=guests))
         offer = first_booking_offer(user.id)
         if coupon_code and not apply_booking_promo(booking, coupon_code, offer):
             flash(tr('This promo code is unavailable for your booking.',
@@ -825,11 +1097,13 @@ def payment_page(booking_id):
     if not b or b.user_id != session.get('user_id') or b.user.blocked:
         return redirect(url_for('profile'))
     under_review = payment_under_review(booking_id)
+    payment_expired = not booking_has_current_dates(b)
+    capacity_changed = not booking_matches_capacity(b)
     wallet_enabled = wallet_schema_ready()
     balance = wallet_balance(b.user_id) if wallet_enabled else 0
     amount = wallet_booking_amount(b)
     wallet_can_pay = (
-        wallet_enabled and 0 < amount <= balance and b.status == 'pending_payment'
+        wallet_enabled and not (payment_expired or capacity_changed) and 0 < amount <= balance and b.status == 'pending_payment'
         and b.payment_status == 'unpaid' and not under_review
     )
     return render_template(
@@ -837,6 +1111,8 @@ def payment_page(booking_id):
         uddoktapay_enabled=bool(app.config['UDDOKTAPAY_API_KEY']),
         under_review=under_review, wallet_enabled=wallet_enabled,
         wallet_balance_minor=balance, wallet_can_pay=wallet_can_pay,
+        payment_expired=payment_expired, capacity_changed=capacity_changed,
+        guest_count=booking_guest_counts([b]).get(b.id, 1),
     )
 
 @app.post('/payment/<int:booking_id>/promo')
@@ -846,12 +1122,16 @@ def payment_promo(booking_id):
     except ValidationError:
         abort(400)
 
-    booking = db.session.get(Booking, booking_id, with_for_update=True)
+    booking = lock_booking(booking_id)
     if not booking or booking.user_id != session.get('user_id') or booking.user.blocked:
         abort(404)
     code = request.form.get('coupon_code', '').strip().upper()[:50]
     try:
-        eligible = booking.status == 'pending_payment' and booking.payment_status == 'unpaid' and not payment_under_review(booking.id)
+        eligible = (
+            booking.status == 'pending_payment' and booking.payment_status == 'unpaid'
+            and booking_has_current_dates(booking) and booking_matches_capacity(booking)
+            and not payment_under_review(booking.id)
+        )
         offer = None
         if eligible and code == FIRST_BOOKING_CODE:
             db.session.get(User, booking.user_id, with_for_update=True)
@@ -869,6 +1149,25 @@ def payment_promo(booking_id):
     return redirect(url_for('payment_page', booking_id=booking_id), code=303)
 
 
+def lock_booking(booking_id):
+    if db.session.get_bind().dialect.name == 'sqlite':
+        db.session.execute(db.update(Booking).where(Booking.id == booking_id).values(id=Booking.id))
+    return db.session.get(Booking, booking_id, with_for_update=True, populate_existing=True)
+
+
+def booking_has_current_dates(booking):
+    dates = search_dates(booking.checkin, booking.checkout)
+    return bool(dates and dates[0] >= datetime.now(ZoneInfo('Asia/Dhaka')).date().isoformat())
+
+
+def booking_matches_capacity(booking):
+    if not room_details_ready():
+        return True
+    count = db.session.get(BookingGuestCount, booking.id)
+    details = db.session.get(RoomDetails, booking.room_id)
+    return (count.guest_count if count else 1) <= (details.max_guests if details else 1)
+
+
 def uddoktapay_request(endpoint, payload):
     return gateway_request(
         app.config['UDDOKTAPAY_API_URL'], app.config['UDDOKTAPAY_API_KEY'], endpoint, payload
@@ -877,17 +1176,14 @@ def uddoktapay_request(endpoint, payload):
 
 @app.post('/payment/<int:booking_id>/uddoktapay')
 def uddoktapay_checkout(booking_id):
-    booking = db.session.get(Booking, booking_id, with_for_update=True)
+    verify_form_csrf()
+    booking = lock_booking(booking_id)
     if not booking or booking.user_id != session.get('user_id') or booking.user.blocked:
         abort(404)
-    try:
-        validate_csrf(request.form.get('csrf_token'))
-    except ValidationError:
-        abort(400)
 
     amount = payment_amount(booking.total_amount)
     if not app.config['UDDOKTAPAY_API_KEY'] or amount is None or (
-        booking.payment_status == 'paid' or booking.status != 'pending_payment'
+        booking.payment_status == 'paid' or booking.status != 'pending_payment' or not booking_has_current_dates(booking)
     ):
         flash(tr('Online checkout is unavailable for this booking.', 'এই বুকিংয়ের জন্য অনলাইন পেমেন্ট পাওয়া যাচ্ছে না।'), 'warning')
         return redirect(url_for('payment_page', booking_id=booking_id), code=303)
@@ -897,8 +1193,8 @@ def uddoktapay_checkout(booking_id):
     eligible_room = available_rooms(
         Room.query.filter_by(id=booking.room_id), booking.checkin, booking.checkout
     ).first()
-    if not eligible_room:
-        flash(tr('This stay is no longer available for those dates.', 'এই তারিখগুলোতে আবাসনটি আর খালি নেই।'), 'warning')
+    if not eligible_room or not booking_matches_capacity(booking):
+        flash(tr('This stay is no longer available for that party and dates.', 'এই তারিখগুলোতে আবাসনটি আর খালি নেই।'), 'warning')
         return redirect(url_for('payment_page', booking_id=booking_id), code=303)
 
     site = app.config['UDDOKTAPAY_SITE_URL']
@@ -943,11 +1239,17 @@ def verify_uddoktapay_invoice(invoice_id):
         booking_id = int(metadata['travellerstop_booking_id'])
     except (KeyError, TypeError, ValueError, OverflowError):
         abort(422)
-    paid_amount = payment_amount(payment.get('amount'))
-    if paid_amount is None:
+    if not 1 <= booking_id <= 2_147_483_647:
         abort(422)
+    try:
+        paid_minor = amount_to_minor(payment.get('amount'))
+    except WalletError:
+        abort(422)
+    if paid_minor <= 0:
+        abort(422)
+    paid_amount = Decimal(paid_minor) / 100
 
-    booking = db.session.get(Booking, booking_id, with_for_update=True)
+    booking = lock_booking(booking_id)
     if not booking:
         abort(422)
     amount_changed = payment_amount(booking.total_amount) != paid_amount
@@ -967,7 +1269,8 @@ def verify_uddoktapay_invoice(invoice_id):
         Room.query.filter_by(id=booking.room_id), booking.checkin, booking.checkout
     ).first()
     requires_review = (
-        amount_changed or booking.payment_status == 'paid' or booking.status != 'pending_payment' or eligible_room is None
+        amount_changed or booking.payment_status == 'paid' or booking.status != 'pending_payment'
+        or eligible_room is None or not booking_has_current_dates(booking) or not booking_matches_capacity(booking)
     )
     db.session.add(Payment(
         booking_id=booking.id, user_id=booking.user_id, name=booking.user.username,
@@ -1193,24 +1496,24 @@ def wallet_checkout(booking_id):
     verify_form_csrf()
     if not wallet_schema_ready():
         abort(503)
-    booking = db.session.get(Booking, booking_id, with_for_update=True)
+    booking = lock_booking(booking_id)
     if not booking or booking.user_id != user.id:
         abort(404)
 
     # Use the same room lock as gateway confirmation before testing availability.
     db.session.get(Room, booking.room_id, with_for_update=True)
-    if db.session.get_bind().dialect.name == 'sqlite':
-        db.session.execute(db.update(Room).where(Room.id == booking.room_id).values(id=Room.id))
-        db.session.refresh(booking)
     minor = wallet_booking_amount(booking)
     try:
         if (
             not minor or booking.status != 'pending_payment' or booking.payment_status != 'unpaid'
-            or payment_under_review(booking_id)
+            or not booking_has_current_dates(booking) or payment_under_review(booking_id)
         ):
             raise WalletError('Wallet payment is unavailable for this booking.')
-        if not available_rooms(Room.query.filter_by(id=booking.room_id), booking.checkin, booking.checkout).first():
-            raise WalletError('This stay is no longer available for those dates.')
+        eligible_room = available_rooms(
+            Room.query.filter_by(id=booking.room_id), booking.checkin, booking.checkout,
+        ).first()
+        if not eligible_room or not booking_matches_capacity(booking):
+            raise WalletError('This stay is no longer available for that party and dates.')
         if not post_wallet_entry(user.id, -minor, 'booking', f'booking:{booking_id}', f'Booking #{booking_id}'):
             raise WalletError('This booking has already been paid from your wallet.')
 
@@ -1250,7 +1553,7 @@ def cancel_booking(booking_id):
     if not user or user.blocked:
         return (jsonify({'success': False}), 401) if wants_json else redirect(url_for('login'))
     verify_form_csrf()
-    booking = db.session.get(Booking, booking_id, with_for_update=True)
+    booking = lock_booking(booking_id)
     if not booking or booking.user_id != user.id:
         abort(404)
 
@@ -1275,6 +1578,29 @@ def cancel_booking(booking_id):
     return redirect(url_for('profile'), code=303)
 
 
+@app.get('/bookings/<int:booking_id>/calendar.ics')
+def booking_calendar(booking_id):
+    user = get_user_by_id(session.get('user_id'))
+    booking = db.session.get(Booking, booking_id) if user and not user.blocked else None
+    if (
+        not booking or booking.user_id != user.id or booking.status != 'confirmed'
+        or booking.payment_status != 'paid' or not booking.room
+    ):
+        abort(404)
+
+    try:
+        calendar = stay_calendar(
+            booking.id, booking.checkin, booking.checkout, booking.room.title, booking.room.location,
+        )
+    except (TypeError, ValueError):
+        abort(404)
+    return calendar, 200, {
+        'Content-Type': 'text/calendar; charset=utf-8',
+        'Content-Disposition': f'attachment; filename="traveller-stop-booking-{booking.id}.ics"',
+        'Cache-Control': 'private, no-store',
+    }
+
+
 # ===================== PROFILE =====================
 @app.route('/profile')
 def profile():
@@ -1284,7 +1610,10 @@ def profile():
     if not user or user.blocked:
         session.clear()
         return redirect(url_for('login'))
-    return render_template('profile.html', user=user, my_rooms=user.rooms, my_bookings=user.bookings)
+    return render_template(
+        'profile.html', user=user, my_rooms=user.rooms, my_bookings=user.bookings,
+        booking_guest_counts=booking_guest_counts(user.bookings),
+    )
 
 @app.route('/update-profile', methods=['POST'])
 def update_profile():
@@ -1408,10 +1737,13 @@ def verify_nid(uid):
 
 
 def admin_booking_payable(booking):
-    if booking.status != 'pending_payment' or booking.payment_status != 'unpaid':
+    if (
+        booking.status != 'pending_payment' or booking.payment_status != 'unpaid'
+        or not booking_has_current_dates(booking)
+    ):
         return False
     db.session.get(Room, booking.room_id, with_for_update=True)
-    return available_rooms(
+    return booking_matches_capacity(booking) and available_rooms(
         Room.query.filter_by(id=booking.room_id), booking.checkin, booking.checkout,
     ).first() is not None
 
@@ -1420,7 +1752,9 @@ def admin_booking_payable(booking):
 def confirm_payment(pid):
     require_admin(write=True)
     payment = db.get_or_404(Payment, pid)
-    booking = db.get_or_404(Booking, payment.booking_id, with_for_update=True)
+    booking = lock_booking(payment.booking_id)
+    if booking is None:
+        abort(404)
     payment = db.get_or_404(Payment, pid, with_for_update=True, populate_existing=True)
     amount = payment_amount(payment.amount)
     if (payment.status == 'PENDING' and payment.method not in ('uddoktapay', 'wallet')
@@ -1440,7 +1774,9 @@ def confirm_payment(pid):
 @app.post('/admin/manual-confirm-booking/<int:bid>')
 def admin_manual_confirm(bid):
     require_admin(write=True)
-    booking = db.get_or_404(Booking, bid, with_for_update=True)
+    booking = lock_booking(bid)
+    if booking is None:
+        abort(404)
     reference = request.form.get('reference', '').strip()
     amount = payment_amount(booking.total_amount)
     if (not re.fullmatch(r'[\w-]{4,70}', reference, flags=re.ASCII)
@@ -1466,7 +1802,9 @@ def admin_manual_confirm(bid):
 @app.post('/admin/approve-cancellation/<int:bid>')
 def admin_approve_cancellation(bid):
     actor = require_admin(write=True)
-    booking = db.get_or_404(Booking, bid, with_for_update=True)
+    booking = lock_booking(bid)
+    if booking is None:
+        abort(404)
     if booking.status == 'cancel_requested':
         try:
             message = 'Cancellation approved.'
@@ -1506,7 +1844,9 @@ def admin_approve_cancellation(bid):
 def admin_refund_payment(pid):
     actor = require_admin(write=True)
     payment = db.get_or_404(Payment, pid)
-    booking = db.get_or_404(Booking, payment.booking_id, with_for_update=True)
+    booking = lock_booking(payment.booking_id)
+    if booking is None:
+        abort(404)
     payment = db.get_or_404(Payment, pid, with_for_update=True, populate_existing=True)
     if payment.status == 'REVIEW_REQUIRED':
         try:
@@ -1644,6 +1984,14 @@ def privacy(): return render_template('privacy_policy.html')
 def cancellation_policy(): return render_template('cancellation_policy.html')
 
 # ===================== INIT =====================
+@app.cli.command('init-discovery')
+def init_discovery():
+    """Create the listing metadata, booking guest counts and stay review tables."""
+    table_names = ('room_details', 'booking_guest_counts', 'room_reviews')
+    tables = [db.metadata.tables[name] for name in table_names if name in db.metadata.tables]
+    db.metadata.create_all(bind=db.engine, tables=tables)
+
+
 @app.cli.command('init-db')
 def init_db():
     """Create the application tables and optionally bootstrap an admin account."""
@@ -1660,6 +2008,9 @@ def init_db():
             db.session.add(admin)
             db.session.commit()
             logger.info("Initial admin account created")
+
+register_reviews(app, Booking, Room, User, lock_booking, verify_form_csrf, tr)
+
 
 if __name__ == '__main__':
     init_db()

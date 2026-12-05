@@ -4,18 +4,24 @@
 
 {% block title %}{{ tr('Find Hotels and Guest Rooms in Bangladesh', 'বাংলাদেশে হোটেল ও অতিথিকক্ষ খুঁজুন') }} | Traveller Stop{% endblock %}
 
-{% block description %}{{ tr('Browse hotels, guest rooms, and local stays across Bangladesh. Filter by travel dates, search by area, or find an available room nearby.', 'বাংলাদেশজুড়ে হোটেল, অতিথিকক্ষ ও স্থানীয় আবাসন খুঁজুন। তারিখ ও এলাকা দিয়ে ফিল্টার করুন অথবা কাছাকাছি খালি কক্ষ দেখুন।') }}{% endblock %}
+{% block description %}{{ tr('Browse hotels, guest rooms, and local stays across Bangladesh. Filter by dates, amenities, and price or find stays nearby.', 'বাংলাদেশজুড়ে হোটেল, অতিথিকক্ষ ও স্থানীয় আবাসন খুঁজুন। তারিখ, সুযোগ-সুবিধা ও ভাড়া দিয়ে ফিল্টার করুন অথবা কাছের আবাসন দেখুন।') }}{% endblock %}
 
 {% block content %}
-<section class="container page-space">
+{% set state = filters|default({}) %}
+{% set total = total_results|default(rooms|length) %}
+<section class="container page-space discovery-page"{% if saved %} data-saved-results{% endif %} aria-labelledby="result-title">
     <header class="listing-header">
-        <h1>{% if saved %}{{ tr('Saved stays', 'পছন্দের আবাসন') }}{% elif nearby %}{{ tr('Stays nearby', 'কাছের আবাসন') }}{% else %}{{ tr('Explore stays', 'আবাসন খুঁজুন') }}{% endif %}</h1>
-        {{ search_form(location, checkin, checkout, compact=true) }}
+        <h1 id="result-title">{% if saved %}{{ tr('Saved stays', 'পছন্দের আবাসন') }}{% elif nearby %}{{ tr('Stays nearby', 'কাছের আবাসন') }}{% else %}{{ tr('Explore stays', 'আবাসন খুঁজুন') }}{% endif %}</h1>
+        {% if saved %}
+            <p>{{ tr('Stays saved on this device.', 'এই ডিভাইসে পছন্দের আবাসনগুলো।') }}</p>
+        {% else %}
+            {{ search_form(location, checkin, checkout, compact=true, filters=state, origin=origin, nearby=nearby) }}
+        {% endif %}
         {% if invalid_dates %}
             <p class="search-notice" role="status">{{ tr('Choose both dates with check-out after check-in to filter by availability.', 'খালি আবাসন দেখতে দুটি তারিখ বেছে নিন। চেক-আউট অবশ্যই চেক-ইনের পরে হতে হবে।') }}</p>
         {% endif %}
         {% if origin %}
-            <p class="search-notice">{{ tr('Showing stays within about 100 km. Distances use city or district centres and are approximate.', 'প্রায় ১০০ কিলোমিটারের মধ্যে থাকা আবাসন দেখানো হচ্ছে। শহর বা জেলা কেন্দ্র থেকে আনুমানিক দূরত্ব হিসাব করা হয়েছে।') }}</p>
+            <p class="search-notice">{{ tr('Searching within about %s km. Distances use an approximate location and may use a district centre.', 'প্রায় %s কিমির মধ্যে খোঁজা হচ্ছে। দূরত্ব আনুমানিক অবস্থান বা জেলা কেন্দ্র থেকে হিসাব করা হয়।') | format(state.get('radius', 100)) }}</p>
         {% elif nearby %}
             <p class="search-notice">{{ tr('Use your location to find nearby stays.', 'কাছের আবাসন খুঁজতে আপনার অবস্থান ব্যবহার করুন।') }}</p>
         {% endif %}
@@ -23,25 +29,47 @@
 
     {% if not saved %}
         <div class="section-heading results-heading">
-            <p>{{ rooms | length }} {{ tr('stay found', 'টি আবাসন পাওয়া গেছে') if rooms | length == 1 else tr('stays found', 'টি আবাসন পাওয়া গেছে') }}</p>
-            {% if location or checkin or checkout or nearby %}<a href="{{ url_for('rooms_page') }}">{{ tr('Clear filters', 'ফিল্টার মুছুন') }}</a>{% endif %}
+            <h2>{{ tr('%s stay found', '%sটি আবাসন পাওয়া গেছে') | format(total) if total == 1 else tr('%s stays found', '%sটি আবাসন পাওয়া গেছে') | format(total) }}</h2>
+            {% if location or checkin or checkout or nearby or state.get('guests', 1) != 1 or state.get('property_type') or state.get('min_price') not in (none, '') or state.get('max_price') not in (none, '') or state.get('amenities') or state.get('trip') or state.get('sort', 'recommended') != 'recommended' %}
+                <a class="section-link" href="{{ url_for('rooms_page') }}">{{ tr('Clear filters', 'ফিল্টার মুছুন') }}</a>
+            {% endif %}
         </div>
+    {% endif %}
+
+    {% if rooms %}
+        <div data-stay-compare data-url="{{ url_for('compare_stays') }}"
+             data-compare-label="{{ tr('Compare', 'তুলনা') }}"
+             data-selected-label="{{ tr('Selected', 'বাছাই করা হয়েছে') }}"
+             data-open-label="{{ tr('Compare selected stays', 'বাছাই করা আবাসন তুলনা করুন') }}"
+             data-limit-label="{{ tr('Compare up to three stays.', 'সর্বোচ্চ তিনটি আবাসন তুলনা করুন।') }}"></div>
     {% endif %}
 
     {% if rooms %}
         <div class="stay-grid"{% if saved %} data-saved-grid hidden{% endif %}>
             {% for room in rooms %}
-                {{ room_card(room, distances.get(room.id), checkin if not invalid_dates else '', checkout if not invalid_dates else '') }}
+                {{ room_card(room, distances.get(room.id), checkin if not invalid_dates else '', checkout if not invalid_dates else '', state.get('guests', 1), room.id in distance_approximate|default(())) }}
             {% endfor %}
         </div>
     {% endif %}
 
     {% if saved or not rooms %}
-        <div class="empty-state"{% if saved and rooms %} data-saved-empty{% endif %}>
+        <div class="empty-state" {% if saved %}data-saved-empty{% endif %}>
             <h2>{{ tr('No saved stays yet', 'এখনো পছন্দের আবাসন নেই') if saved else tr('No stays found', 'কোনো আবাসন পাওয়া যায়নি') }}</h2>
-            <p>{{ tr('Tap the heart on any stay to save it on this device.', 'এই ডিভাইসে আবাসনটি সংরক্ষণ করতে হৃদয় চিহ্নে চাপ দিন।') if saved else tr('Try another destination or change your dates.', 'অন্য গন্তব্য বা অন্য তারিখ দিয়ে চেষ্টা করুন।') }}</p>
+            <p>{{ tr('Tap the heart on any stay to save it on this device.', 'এই ডিভাইসে আবাসনটি সংরক্ষণ করতে হৃদয় চিহ্নে চাপ দিন।') if saved else tr('Try a different destination, date range, or set of filters.', 'অন্য গন্তব্য, তারিখ বা ফিল্টার দিয়ে চেষ্টা করুন।') }}</p>
             <a class="btn btn-outline-primary" href="{{ url_for('rooms_page') }}">{{ tr('Explore all stays', 'সব আবাসন দেখুন') }}</a>
         </div>
     {% endif %}
+
+    {% if previous_url or next_url %}
+        <nav class="search-pagination" aria-label="{{ tr('Search results pages', 'অনুসন্ধানের ফলাফলের পৃষ্ঠা') }}">
+            {% if previous_url %}<a class="btn btn-outline-primary" href="{{ previous_url }}" rel="prev"><i class="fas fa-arrow-left" aria-hidden="true"></i> {{ tr('Previous', 'আগের পৃষ্ঠা') }}</a>{% endif %}
+            {% if next_url %}<a class="btn btn-outline-primary" href="{{ next_url }}" rel="next">{{ tr('Next', 'পরের পৃষ্ঠা') }} <i class="fas fa-arrow-right" aria-hidden="true"></i></a>{% endif %}
+        </nav>
+    {% endif %}
 </section>
+{% endblock %}
+
+{% block scripts %}
+<link rel="stylesheet" href="{{ url_for('static', filename='compare.css') }}">
+<script defer src="{{ url_for('static', filename='compare.js') }}"></script>
 {% endblock %}

@@ -26,15 +26,12 @@
     {% else %}
         <meta name="robots" content="noindex,follow">
     {% endif %}
-    {% if request.endpoint in ('index', 'rooms_page', 'room_detail') and not request.args.get('saved') %}
-        <meta name="keywords" content="best hotel nearby, hotel nearby, book hotel online, couple friendly hotel booking, book hotel in Bangladesh, best hotel booking site in Bangladesh, best guest room booking site in Bangladesh, rent a room, couple room book, online hotel booking, room book nearby, trusted hotel booking site, most trusted hotel booking site, traveller stop">
-    {% endif %}
     {% if request.endpoint == 'index' %}
         <script type="application/ld+json">{{ {
             '@context': 'https://schema.org',
             '@graph': [
                 {'@type': 'Organization', '@id': public_origin ~ '/#organization', 'name': 'Traveller Stop',
-                 'url': public_origin, 'logo': public_origin ~ theme_url('logo.png'), 'sameAs': social_profiles | map(attribute=2) | list},
+                 'url': public_origin, 'logo': public_origin ~ theme_url('images/brand-logo.png'), 'sameAs': social_profiles | map(attribute=2) | list},
                 {'@type': 'WebSite', '@id': public_origin ~ '/#website', 'name': 'Traveller Stop',
                  'url': public_origin, 'inLanguage': ['en', 'bn'],
                  'publisher': {'@id': public_origin ~ '/#organization'}}
