@@ -50,6 +50,7 @@
                         <!-- Form Area -->
                         <div class="col-lg-8 p-4 p-lg-5 bg-white">
                             <form method="POST" enctype="multipart/form-data" id="roomForm">
+                                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                                 
                                 <h5 class="fw-bold text-dark mb-4 border-bottom pb-2">{{ tr('Room Details', 'কক্ষের বিবরণ') }}</h5>
 

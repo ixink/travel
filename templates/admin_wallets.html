@@ -1,0 +1,86 @@
+{% if wallet_unavailable %}
+    <div class="admin-panel admin-panel-header">
+        <p class="m-0">Wallet tables need to be initialized with <code>flask --app app init-wallet</code>.</p>
+    </div>
+{% elif wallet_user is defined %}
+    <section class="admin-panel">
+        <div class="admin-panel-header">
+            <div><h2>{{ wallet_user.username }}</h2><p class="mb-0">{{ wallet_user.email }}</p></div>
+            <a href="{{ url_for('admin_wallets') }}">All wallets</a>
+        </div>
+        <div class="admin-wallet-overview"><p class="m-0">Available balance</p><strong>৳{{ balance_minor|wallet_money }}</strong></div>
+        <form class="admin-edit-form" method="post" action="{{ url_for('admin_wallet_adjust', uid=wallet_user.id) }}">
+            {{ token() }}
+            <input type="hidden" name="operation" value="{{ operation }}">
+            <div><label class="form-label" for="adjust-direction">Adjustment</label>
+                <select id="adjust-direction" name="direction" class="form-select" required>
+                    <option value="" disabled selected>Select adjustment</option>
+                    <option value="credit">Credit</option>
+                    <option value="debit">Debit</option>
+                </select>
+            </div>
+            <div><label class="form-label" for="adjust-amount">Amount (BDT)</label><input class="form-control" id="adjust-amount" name="amount" type="number" min="0.01" max="999999.99" step="0.01" required></div>
+            <div><label class="form-label" for="adjust-reason">Reason shown to the guest</label><input class="form-control" id="adjust-reason" name="note" maxlength="200" required></div>
+            <button class="btn btn-primary" type="submit">Record adjustment</button>
+        </form>
+    </section>
+    <section class="admin-panel">
+        <div class="admin-panel-header"><h2>Wallet activity</h2></div>
+        <div class="admin-table-scroll" tabindex="0" role="region" aria-label="Wallet activity">
+            <table class="admin-table">
+                <thead><tr><th scope="col">Reference</th><th scope="col">Entry</th><th scope="col">Change</th><th scope="col">Balance after</th><th scope="col">Date</th></tr></thead>
+                <tbody>
+                {% for entry in page.items %}
+                    <tr>
+                        <th scope="row"><span class="admin-reference">{{ entry.reference }}</span><small>Entry #{{ entry.id }}{% if entry.actor_id %} · Staff #{{ entry.actor_id }}{% endif %}</small></th>
+                        <td>{{ entry.kind|replace('_', ' ')|capitalize }}<small>{{ entry.note }}</small></td>
+                        <td>{{ '+' if entry.delta_minor > 0 else '−' }}৳{{ entry.delta_minor|abs|wallet_money }}</td>
+                        <td>৳{{ entry.balance_after_minor|wallet_money }}</td>
+                        <td>{{ entry.created_at|datetimeformat }}</td>
+                    </tr>
+                {% else %}
+                    <tr><td colspan="5" class="admin-empty">No wallet activity.</td></tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </section>
+    <section class="admin-panel">
+        <div class="admin-panel-header"><h2>Recent top-up requests</h2></div>
+        <div class="admin-table-scroll" tabindex="0" role="region" aria-label="Top-up requests">
+            <table class="admin-table">
+                <thead><tr><th scope="col">Top-up</th><th scope="col">Amount</th><th scope="col">Status</th><th scope="col">Date</th></tr></thead>
+                <tbody>
+                {% for topup in topups %}
+                    <tr><th scope="row">#{{ topup.id }}</th><td>৳{{ topup.amount_minor|wallet_money }}</td><td>{{ status(topup.status) }}</td><td>{{ topup.created_at|datetimeformat }}</td></tr>
+                {% else %}
+                    <tr><td colspan="4" class="admin-empty">No top-up requests.</td></tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </section>
+{% else %}
+    <section class="admin-panel">
+        <div class="admin-panel-header">
+            <h2>Wallet accounts</h2>
+            <form class="admin-search" method="get" action="{{ url_for('admin_wallets') }}">
+                <label class="visually-hidden" for="wallet-search">Find by name or email</label>
+                <input id="wallet-search" class="form-control form-control-sm" name="q" type="search" maxlength="100" value="{{ query }}" placeholder="Name or email">
+                <button class="btn btn-outline-secondary btn-sm" type="submit">Search</button>
+            </form>
+        </div>
+        <div class="admin-table-scroll" tabindex="0" role="region" aria-label="Guest wallets">
+            <table class="admin-table">
+                <thead><tr><th scope="col">User</th><th scope="col">Balance</th><th scope="col">Action</th></tr></thead>
+                <tbody>
+                {% for user in page.items %}
+                    <tr><th scope="row">{{ user.username }}<small>{{ user.email }}</small></th><td>৳{{ balances.get(user.id, 0)|wallet_money }}</td><td><a href="{{ url_for('admin_wallet', uid=user.id) }}">Manage wallet</a></td></tr>
+                {% else %}
+                    <tr><td colspan="3" class="admin-empty">No matching users.</td></tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </section>
+{% endif %}

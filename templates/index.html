@@ -3,18 +3,18 @@
 {% from 'search_form.html' import search_form with context %}
 
 {% block content %}
-{% set landscapes = [
-    ('bandarban', tr('Sangu River, Bandarban', 'সাঙ্গু নদী, বান্দরবান'), tr('Illustration of the Sangu River winding through the Bandarban hills', 'বান্দরবানের পাহাড়ের মাঝে সাঙ্গু নদীর চিত্র')),
-    ('sylhet', tr('Tea country, Sylhet', 'চা-বাগান, সিলেট'), tr('Illustration of the green tea gardens of Sylhet', 'সিলেটের সবুজ চা-বাগানের চিত্র')),
-    ('coxs-bazar', tr('The coast, Cox’s Bazar', 'সমুদ্রতীর, কক্সবাজার'), tr('Illustration of the coast at Cox’s Bazar', 'কক্সবাজারের সমুদ্রতীরের চিত্র')),
-    ('rangamati', tr('Kaptai Lake, Rangamati', 'কাপ্তাই হ্রদ, রাঙামাটি'), tr('Illustration of the hills around Kaptai Lake', 'কাপ্তাই হ্রদের চারপাশের পাহাড়ের চিত্র'))
+{% set destinations = [
+    ('bandarban', 'Bandarban', tr('Bandarban', 'বান্দরবান'), tr('Hill escapes', 'পাহাড়ে অবকাশ'), tr('Sangu River, Bandarban', 'সাঙ্গু নদী, বান্দরবান'), tr('Illustration of the Sangu River winding through the Bandarban hills', 'বান্দরবানের পাহাড়ের মাঝে সাঙ্গু নদীর চিত্র')),
+    ('sylhet', 'Sylhet', tr('Sylhet', 'সিলেট'), tr('Tea country', 'চা-বাগানের দেশ'), tr('Tea country, Sylhet', 'চা-বাগান, সিলেট'), tr('Illustration of the green tea gardens of Sylhet', 'সিলেটের সবুজ চা-বাগানের চিত্র')),
+    ('coxs-bazar', "Cox's Bazar", tr('Cox’s Bazar', 'কক্সবাজার'), tr('By the sea', 'সমুদ্রের ধারে'), tr('The coast, Cox’s Bazar', 'সমুদ্রতীর, কক্সবাজার'), tr('Illustration of the coast at Cox’s Bazar', 'কক্সবাজারের সমুদ্রতীরের চিত্র')),
+    ('rangamati', 'Rangamati', tr('Rangamati', 'রাঙামাটি'), tr('Lake retreats', 'হ্রদের পাশে'), tr('Kaptai Lake, Rangamati', 'কাপ্তাই হ্রদ, রাঙামাটি'), tr('Illustration of the hills around Kaptai Lake', 'কাপ্তাই হ্রদের চারপাশের পাহাড়ের চিত্র'))
 ] %}
 <div class="travel-home">
     <section class="container journey-intro" aria-labelledby="home-title">
         <div class="journey-hero">
             <div class="journey-copy">
-                <h1 id="home-title">{{ tr('Find your stay in Bangladesh.', 'বাংলাদেশে খুঁজে নিন আপনার ঠিকানা।') }}</h1>
-                <p>{{ tr('A quiet morning in the hills or a weekend by the sea. Find a place to stay and make the trip yours.', 'পাহাড়ে শান্ত সকাল কিংবা সমুদ্রের ধারে ছুটি। থাকার জায়গা খুঁজুন, ভ্রমণটা হোক আপনার মতো।') }}</p>
+                <h1 id="home-title">{{ tr('Find your stay in Bangladesh', 'বাংলাদেশে খুঁজে নিন আপনার ঠিকানা') }}</h1>
+                <p>{{ tr('From hill towns to the coast, find hotels and guest rooms for the trip you’re planning.', 'পাহাড়ি শহর থেকে সমুদ্রতীর পর্যন্ত, আপনার পরবর্তী ভ্রমণের জন্য হোটেল ও অতিথিকক্ষ খুঁজুন।') }}</p>
             </div>
 
             <div class="journey-search">{{ search_form() }}</div>
@@ -22,14 +22,14 @@
             <figure class="journey-gallery" data-gallery
                     data-pause="{{ tr('Pause slideshow', 'ছবির প্রদর্শন থামান') }}"
                     data-play="{{ tr('Play slideshow', 'ছবির প্রদর্শন চালু করুন') }}">
-                {% set first = landscapes[0] %}
+                {% set first = destinations[0] %}
                 <img data-gallery-image src="{{ theme_url('images/' ~ first[0] ~ '.webp') }}"
-                     alt="{{ first[2] }}" width="1400" height="933" fetchpriority="high">
-                {% for image, caption, alt in landscapes %}
+                     alt="{{ first[5] }}" width="1400" height="933" fetchpriority="high">
+                {% for image, city, name, description, caption, alt in destinations %}
                     <span data-slide data-src="{{ theme_url('images/' ~ image ~ '.webp') }}" data-caption="{{ caption }}" data-alt="{{ alt }}" hidden></span>
                 {% endfor %}
                 <figcaption>
-                    <span class="gallery-place"><i class="fas fa-map-marker-alt" aria-hidden="true"></i> <span data-gallery-caption>{{ first[1] }}</span></span>
+                    <span class="gallery-place"><i class="fas fa-map-marker-alt" aria-hidden="true"></i> <span data-gallery-caption>{{ first[4] }}</span></span>
                     <span class="gallery-controls" data-gallery-controls hidden>
                         <button type="button" data-gallery-prev aria-label="{{ tr('Previous image', 'আগের ছবি') }}"><i class="fas fa-chevron-left" aria-hidden="true"></i></button>
                         <button type="button" data-gallery-toggle aria-label="{{ tr('Pause slideshow', 'ছবির প্রদর্শন থামান') }}"><i class="fas fa-pause" aria-hidden="true"></i></button>
@@ -42,20 +42,18 @@
 
     <section class="container section-space destinations" aria-labelledby="destinations-heading">
         <div class="section-heading">
-            <h2 id="destinations-heading">{{ tr('What’s your kind of getaway?', 'কেমন ভ্রমণ চান?') }}</h2>
-            <a href="{{ url_for('rooms_page') }}">{{ tr('Explore all stays', 'সব আবাসন দেখুন') }}</a>
+            <h2 id="destinations-heading">{{ tr('Explore Bangladesh', 'বাংলাদেশ ঘুরে দেখুন') }}</h2>
         </div>
         <div class="destination-grid">
-            {% for city, title, name, icon in (
-                ('Bandarban', tr('Hill escapes', 'পাহাড়ে অবকাশ'), tr('Bandarban', 'বান্দরবান'), 'mountain'),
-                ('Sylhet', tr('Tea country', 'চা-বাগানের দেশ'), tr('Sylhet', 'সিলেট'), 'leaf'),
-                ("Cox's Bazar", tr('By the sea', 'সমুদ্রের ধারে'), tr('Cox’s Bazar', 'কক্সবাজার'), 'water'),
-                ('Rangamati', tr('Lake retreats', 'হ্রদের পাশে'), tr('Rangamati', 'রাঙামাটি'), 'ship')
-            ) %}
+            {% for image, city, name, description, caption, alt in destinations %}
                 <a class="destination-card" href="{{ url_for('rooms_page', location=city) }}">
-                    <i class="fas fa-{{ icon }} destination-icon" aria-hidden="true"></i>
-                    <span><strong>{{ title }}</strong><small>{{ name }}</small></span>
-                    <i class="fas fa-arrow-right destination-arrow" aria-hidden="true"></i>
+                    <div class="destination-image">
+                        <img src="{{ theme_url('images/' ~ image ~ '.webp') }}" width="600" height="400" alt="" loading="lazy">
+                    </div>
+                    <div class="destination-body">
+                        <div><h3>{{ name }}</h3><p>{{ description }}</p></div>
+                        <i class="fas fa-arrow-right destination-arrow" aria-hidden="true"></i>
+                    </div>
                 </a>
             {% endfor %}
         </div>
@@ -64,7 +62,7 @@
     <section class="container section-space" aria-labelledby="latest-stays">
         <div class="section-heading">
             <h2 id="latest-stays">{{ tr('Latest stays', 'নতুন আবাসন') }}</h2>
-            <a href="{{ url_for('rooms_page') }}">{{ tr('Browse all stays', 'সব আবাসন দেখুন') }}</a>
+            <a class="section-link" href="{{ url_for('rooms_page') }}">{{ tr('Browse all stays', 'সব আবাসন দেখুন') }} <i class="fas fa-arrow-right" aria-hidden="true"></i></a>
         </div>
         {% if featured_rooms %}
             <div class="stay-grid">
@@ -80,25 +78,25 @@
         {% endif %}
     </section>
 
+    <div class="container section-space">
+        <aside class="booking-offer" aria-labelledby="first-offer-title">
+            <span class="booking-offer-icon" aria-hidden="true"><i class="fas fa-tag"></i></span>
+            <div>
+                <h2 id="first-offer-title">{{ tr('Save on your first booking', 'প্রথম বুকিংয়ে সাশ্রয় করুন') }}</h2>
+                <p>{{ tr('Use FIRSTHERE at checkout for 15% off, up to ৳200.', 'চেকআউটে FIRSTHERE ব্যবহার করে ১৫% ছাড় পান, সর্বোচ্চ ২০০ টাকা।') }}</p>
+            </div>
+            <a class="section-link" href="{{ url_for('help_center') }}#firsthere">{{ tr('Offer terms', 'অফারের শর্তাবলি') }} <i class="fas fa-arrow-right" aria-hidden="true"></i></a>
+        </aside>
+    </div>
+
     <section class="container section-space" aria-labelledby="host-title">
         <div class="host-banner">
             <div>
-                <h2 id="host-title">{{ tr('Turn your spare room into extra income.', 'খালি কক্ষ থেকেই বাড়তি আয় করুন।') }}</h2>
-                <p>{{ tr('Set your own nightly rate and earn when travellers book your room.', 'নিজের মতো রাতের ভাড়া ঠিক করুন এবং ভ্রমণকারীরা বুক করলে আয় করুন।') }}</p>
+                <h2 id="host-title">{{ tr('Have a room to share?', 'ভাড়া দেওয়ার মতো কক্ষ আছে?') }}</h2>
+                <p>{{ tr('List your room, set a nightly rate, and welcome travellers.', 'আপনার কক্ষ যোগ করুন, রাতের ভাড়া ঠিক করুন এবং ভ্রমণকারীদের স্বাগত জানান।') }}</p>
             </div>
-            <a class="btn btn-light" href="{{ url_for('post_room') }}">{{ tr('List a room', 'কক্ষ যোগ করুন') }}</a>
+            <a class="btn btn-light" href="{{ url_for('post_room') }}">{{ tr('List a room', 'কক্ষ যোগ করুন') }} <i class="fas fa-arrow-right ms-1" aria-hidden="true"></i></a>
         </div>
     </section>
 </div>
-<dialog class="first-offer" data-first-offer aria-labelledby="first-offer-title">
-    <form method="dialog"><button class="btn-close first-offer-close" aria-label="{{ tr('Close offer', 'অফার বন্ধ করুন') }}"></button></form>
-    <p class="first-offer-kicker">{{ tr('Your first stay', 'আপনার প্রথম আবাসন') }}</p>
-    <h2 id="first-offer-title">{{ tr('Get 15% off your first booking', 'প্রথম বুকিংয়ে ১৫% ছাড় পান') }}</h2>
-    <p>{{ tr('Use this promo code at checkout. Save up to ৳200, once per account.', 'পেমেন্টের আগে প্রোমো কোডটি দিন। প্রতি অ্যাকাউন্টে একবার সর্বোচ্চ ২০০ টাকা ছাড়।') }}</p>
-    <strong class="offer-code" translate="no">FIRSTHERE</strong>
-    <div class="first-offer-actions">
-        <form method="dialog"><button class="btn btn-primary" value="search">{{ tr('Find a stay', 'আবাসন খুঁজুন') }}</button></form>
-        <a href="{{ url_for('help_center') }}#firsthere">{{ tr('Terms and conditions apply', 'শর্তাবলি প্রযোজ্য') }}</a>
-    </div>
-</dialog>
 {% endblock %}

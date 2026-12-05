@@ -7,7 +7,7 @@
 <section class="info-hero">
     <div class="container">
         <h1 class="display-3 fw-bold mb-3">{{ tr('Cancellation Policy', 'বাতিল নীতি') }}</h1>
-        <p class="lead opacity-75">{{ tr('Transparent and fair rules for cancellations and refunds.', 'বাতিল ও অর্থ ফেরতের স্বচ্ছ নিয়ম।') }}</p>
+        <p class="lead opacity-75">{{ tr('See when you can cancel a booking and how approved refunds are credited.', 'কখন বুকিং বাতিল করতে পারবেন এবং অনুমোদিত অর্থ কীভাবে ফেরত পাবেন তা দেখুন।') }}</p>
     </div>
 </section>
 
@@ -32,14 +32,15 @@
 
                 <div class="policy-section">
                     <h4><i class="fas fa-user-shield"></i> {{ tr('Admin Review Process', 'প্রশাসনিক পর্যালোচনা') }}</h4>
-                    <p class="text-muted">{{ tr('All cancellation requests for paid bookings are reviewed by our administration team. Once approved, refunds are processed within 5-7 business days to your original payment method or TS wallet.', 'পেমেন্ট করা বুকিং বাতিলের অনুরোধ আমাদের প্রশাসনিক দল পর্যালোচনা করে। অনুমোদনের পর ৫–৭ কর্মদিবসের মধ্যে মূল পেমেন্ট পদ্ধতি বা টিএস ওয়ালেটে অর্থ ফেরত দেওয়া হয়।') }}</p>
+                    <p class="text-muted">{{ tr('Request cancellation from My bookings. Our team reviews paid bookings and credits any approved refund to your Traveller Stop wallet. You can use that balance for a future booking.', 'আমার বুকিং থেকে বাতিলের অনুরোধ করুন। আমাদের দল পেমেন্ট করা বুকিং পর্যালোচনা করে এবং অনুমোদিত অর্থ আপনার ট্রাভেলার স্টপ ওয়ালেটে যোগ করে। পরের বুকিংয়ে এই ব্যালেন্স ব্যবহার করতে পারবেন।') }}</p>
                 </div>
             </div>
 
             <div class="col-lg-4">
                 <div class="p-4 bg-light rounded-4 border">
                     <h5 class="fw-bold mb-3">{{ tr('Host Cancellations', 'হোস্টের পক্ষ থেকে বাতিল') }}</h5>
-                    <p class="small text-muted">{{ tr('In the rare event that a host needs to cancel your booking, you will receive a 100% refund immediately, and our support team will help you find an alternative stay.', 'হোস্ট আপনার বুকিং বাতিল করলে সঙ্গে সঙ্গে পুরো টাকা ফেরত পাবেন। আমাদের সহায়তা দল বিকল্প আবাসন খুঁজতে সাহায্য করবে।') }}</p>
+                    <p class="small text-muted">{{ tr('If a host cancels your booking, contact support for a full refund and help finding another stay.', 'হোস্ট আপনার বুকিং বাতিল করলে পুরো টাকা ফেরত ও বিকল্প আবাসন খুঁজে পেতে সহায়তা দলের সঙ্গে যোগাযোগ করুন।') }}</p>
+                    <a href="{{ url_for('contact') }}">{{ tr('Contact support', 'সহায়তা নিন') }}</a>
                 </div>
             </div>
         </div>

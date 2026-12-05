@@ -8,6 +8,7 @@
             <h1>{{ tr('Welcome back', 'আবার স্বাগতম') }}</h1>
             <p class="auth-intro">{{ tr('Sign in to manage your stays and bookings.', 'আবাসন ও বুকিং পরিচালনা করতে সাইন ইন করুন।') }}</p>
             <form action="{{ url_for('login', next=destination) }}" method="post" class="form-stack">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <div>
                     <label class="form-label" for="login-email">{{ tr('Email address', 'ইমেইল ঠিকানা') }}</label>
                     <input class="form-control" id="login-email" name="email" type="email" autocomplete="username" required>

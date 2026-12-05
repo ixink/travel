@@ -1,0 +1,104 @@
+{% extends 'base.html' %}
+{% block title %}{{ tr('My Wallet', 'আমার ওয়ালেট') }} | Traveller Stop{% endblock %}
+
+{% block content %}
+<section class="container page-space" aria-labelledby="wallet-heading">
+    <header class="section-heading mb-4">
+        <h1 id="wallet-heading" class="mb-0">{{ tr('My wallet', 'আমার ওয়ালেট') }}</h1>
+        <a href="{{ url_for('profile') }}">{{ tr('My bookings', 'আমার বুকিং') }}</a>
+    </header>
+
+    <div class="row g-3 mb-4">
+        <div class="col-lg-6">
+            <section class="rounded-4 bg-dark text-white p-4 p-md-5 h-100" aria-labelledby="wallet-balance">
+                <h2 id="wallet-balance" class="h6 mb-2">{{ tr('Available balance', 'ব্যবহারযোগ্য ব্যালেন্স') }}</h2>
+                <p class="display-5 fw-bold text-break mb-3">৳{{ wallet_balance_minor | wallet_money }}</p>
+                <p class="mb-0">{{ tr('Use your balance for bookings. Approved refunds appear here as wallet credit.', 'বুকিংয়ের পেমেন্টে ব্যালেন্স ব্যবহার করুন। অনুমোদিত অর্থ ফেরত এখানে ওয়ালেট ব্যালেন্স হিসেবে যোগ হবে।') }}</p>
+            </section>
+        </div>
+
+        <div class="col-lg-6">
+            <section class="booking-panel h-100" aria-labelledby="wallet-top-up">
+                <h2 id="wallet-top-up" class="mb-2">{{ tr('Add money', 'টাকা যোগ করুন') }}</h2>
+                {% if uddoktapay_enabled %}
+                    <form method="post" action="{{ url_for('wallet_topup') }}">
+                        <input type="hidden" name="csrf_token" value="{{ wallet_token }}">
+                        <input type="hidden" name="request_id" value="{{ wallet_request_id }}">
+                        <label class="form-label" for="wallet-amount">{{ tr('Amount in taka', 'টাকার পরিমাণ') }}</label>
+                        <div class="input-group">
+                            <span class="input-group-text" aria-hidden="true">৳</span>
+                            <input class="form-control" name="amount" id="wallet-amount" type="number" inputmode="decimal"
+                                min="10" max="100000" step="0.01" required aria-describedby="wallet-amount-help">
+                        </div>
+                        <p id="wallet-amount-help" class="form-text mb-3">{{ tr('Enter ৳10 to ৳100,000 per top-up.', 'প্রতিবার ৳১০ থেকে ৳১,০০,০০০ পর্যন্ত যোগ করতে পারবেন।') }}</p>
+                        <button class="btn btn-primary" type="submit">{{ tr('Continue to UddoktaPay', 'উদ্যোক্তাপে-তে যান') }}</button>
+                    </form>
+                {% else %}
+                    <p class="mb-0">{{ tr('Online top-ups are temporarily unavailable.', 'অনলাইনে টাকা যোগ করা সাময়িকভাবে বন্ধ আছে।') }}</p>
+                {% endif %}
+            </section>
+        </div>
+    </div>
+
+    <section class="booking-panel mb-4" aria-labelledby="wallet-activity">
+        <div class="section-heading">
+            <h2 id="wallet-activity">{{ tr('Recent transactions', 'সাম্প্রতিক লেনদেন') }}</h2>
+            <a href="{{ url_for('cancellation_policy') }}">{{ tr('Cancellation and refund policy', 'বাতিল ও অর্থ ফেরতের নীতি') }}</a>
+        </div>
+        {% if wallet_entries %}
+            {% set entry_labels = {
+                'topup': tr('Top-up', 'টাকা যোগ'),
+                'refund': tr('Booking refund', 'বুকিংয়ের অর্থ ফেরত'),
+                'booking': tr('Booking payment', 'বুকিং পেমেন্ট'),
+                'admin_adjustment': tr('Balance adjustment', 'ব্যালেন্স সমন্বয়')
+            } %}
+            <ul class="list-unstyled mb-0">
+                {% for entry in wallet_entries %}
+                    <li class="d-flex flex-wrap justify-content-between gap-2 border-top py-3">
+                        <div class="text-break">
+                            <div class="fw-semibold">{{ entry_labels.get(entry.kind, entry.kind | replace('_', ' ') | title) }}</div>
+                            <time class="small text-muted" datetime="{{ entry.created_at.isoformat() }}">{{ entry.created_at | datetimeformat('%d %b %Y') }}</time>
+                            {% if entry.note %}<p class="small mb-0">{{ entry.note }}</p>{% endif %}
+                        </div>
+                        <div>
+                            <div class="fw-bold">{{ '+' if entry.delta_minor > 0 else '−' }}৳{{ (entry.delta_minor | abs) | wallet_money }}</div>
+                            <small class="text-muted">{{ tr('Balance', 'ব্যালেন্স') }} ৳{{ entry.balance_after_minor | wallet_money }}</small>
+                        </div>
+                    </li>
+                {% endfor %}
+            </ul>
+        {% else %}
+            <p class="text-muted mb-0">{{ tr('Your top-ups, booking payments, and refunds will appear here.', 'যোগ করা টাকা, বুকিং পেমেন্ট ও ফেরতের তথ্য এখানে দেখা যাবে।') }}</p>
+        {% endif %}
+    </section>
+
+    {% if wallet_topups %}
+        <section class="booking-panel" aria-labelledby="wallet-topup-history">
+            <h2 id="wallet-topup-history" class="mb-3">{{ tr('Recent top-up attempts', 'সাম্প্রতিক টাকা যোগের চেষ্টা') }}</h2>
+            {% set topup_labels = {
+                'pending': tr('Pending', 'অপেক্ষায়'),
+                'completed': tr('Completed', 'সম্পন্ন'),
+                'failed': tr('Failed', 'ব্যর্থ')
+            } %}
+            <ul class="list-unstyled mb-0">
+                {% for topup in wallet_topups %}
+                    <li class="d-flex flex-wrap align-items-center justify-content-between gap-2 border-top py-3">
+                        <div>
+                            <div class="fw-bold">৳{{ topup.amount_minor | wallet_money }}</div>
+                            <time class="small text-muted" datetime="{{ topup.created_at.isoformat() }}">{{ topup.created_at | datetimeformat('%d %b %Y') }}</time>
+                        </div>
+                        <div class="d-flex flex-wrap align-items-center gap-2">
+                            <span class="badge rounded-pill {% if topup.status == 'completed' %}text-bg-success{% elif topup.status == 'failed' %}text-bg-danger{% else %}text-bg-warning{% endif %}">
+                                {{ topup_labels.get(topup.status, topup.status | replace('_', ' ') | title) }}
+                            </span>
+                            {% if topup.status == 'pending' and topup.checkout_url %}
+                                <a class="btn btn-sm btn-outline-primary" href="{{ topup.checkout_url }}">{{ tr('Resume checkout', 'পেমেন্ট চালিয়ে যান') }}</a>
+                            {% endif %}
+                        </div>
+                    </li>
+                {% endfor %}
+            </ul>
+        </section>
+    {% endif %}
+</section>
+{% endblock %}

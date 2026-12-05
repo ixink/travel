@@ -4,31 +4,38 @@ import logging
 
 import requests
 from datetime import datetime
+from zoneinfo import ZoneInfo
 from decimal import Decimal, ROUND_HALF_UP
 from time import time
 from functools import lru_cache
 from hashlib import sha256
 from pathlib import Path
 from xml.etree import ElementTree
+from uuid import UUID, uuid4
 
 from flask import Flask, render_template, request, redirect, url_for, flash, session, jsonify, abort, send_from_directory, make_response
 from werkzeug.exceptions import HTTPException
 from werkzeug.security import generate_password_hash, check_password_hash
-from werkzeug.utils import secure_filename
 from werkzeug.middleware.proxy_fix import ProxyFix
-from flask_sqlalchemy import SQLAlchemy
 from sqlalchemy import false, func, insert, or_, select
 from sqlalchemy.exc import IntegrityError
 from flask_wtf.csrf import generate_csrf, validate_csrf
 from wtforms.validators import ValidationError
 from authlib.integrations.flask_client import OAuth
+from PIL import Image
 from dotenv import load_dotenv
 import secrets
 
 from account_recovery import (
     delivery_available, make_reset_token, read_reset_token, reset_token_matches, send_reset_email,
 )
+from extensions import db
 from uddoktapay import checkout_url, gateway_request, payment_amount
+from wallet import (
+    MAX_TOPUP_MINOR, MIN_TOPUP_MINOR, WalletAccount, WalletEntry, WalletError, WalletTopUp,
+    amount_to_minor, post_wallet_entry, refund_payment_to_wallet, wallet_balance, wallet_insert,
+    wallet_money, wallet_schema_ready,
+)
 from travel_search import district_centre, distance_km, nearby_origin, place_aliases, search_dates
 
 # ===================== CONFIGURATION =====================
@@ -72,7 +79,8 @@ app.config['SQLALCHEMY_DATABASE_URI'] = db_url
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
 app.config['SQLALCHEMY_ENGINE_OPTIONS'] = {"pool_pre_ping": True}
 
-db = SQLAlchemy(app)
+db.init_app(app)
+app.add_template_filter(wallet_money, 'wallet_money')
 
 # ===================== GOOGLE OAUTH =====================
 oauth = OAuth(app)
@@ -187,13 +195,13 @@ class Coupon(db.Model):
 # ===================== HELPERS =====================
 def get_user_by_email(email):
     if not email: return None
-    return User.query.filter(User.email.ilike(email.strip())).first()
+    return User.query.filter(func.lower(User.email) == email.strip().lower()).first()
 
 def get_user_by_id(user_id):
     if not user_id: return None
     try:
         return db.session.get(User, int(user_id))
-    except:
+    except (TypeError, ValueError):
         return None
 
 def is_profile_complete(user):
@@ -207,26 +215,65 @@ def is_strong_password(password):
 
 def is_allowed_email(email):
     allowed = {'gmail.com', 'yahoo.com', 'outlook.com', 'hotmail.com', 'icloud.com', 'protonmail.com', 'me.com'}
-    return email.split('@')[-1].lower() in allowed
+    local, separator, domain = email.rpartition('@')
+    return bool(separator and len(email) <= 120 and re.fullmatch(r'[^@\s]+', local) and domain.lower() in allowed)
 
 def save_uploaded_file(file, folder_type):
     if not file or not file.filename:
         return None
-    ext = file.filename.rsplit('.', 1)[1].lower() if '.' in file.filename else ''
-    if ext not in {'png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'}:
-        return None
+    formats = {'PNG': 'png', 'JPEG': 'jpg', 'WEBP': 'webp', 'GIF': 'gif', 'BMP': 'bmp'}
     try:
-        filename = secure_filename(file.filename)
-        unique_name = f"{datetime.now().strftime('%Y%m%d%H%M%S')}_{filename}"
-        subfolder = 'profile_pics' if folder_type == 'profile' else 'rooms'
-        folder = os.path.join(BASE_DIR, 'static', 'uploads', subfolder)
-        os.makedirs(folder, exist_ok=True)
-        full_path = os.path.join(folder, unique_name)
-        file.save(full_path)
-        return f"uploads/{subfolder}/{unique_name}"
-    except Exception as e:
-        logger.error(f"Image save error: {e}")
-        return None
+        with Image.open(file.stream, formats=list(formats)) as image:
+            if image.width * image.height > 24_000_000:
+                raise ValueError('Image exceeds the pixel limit')
+            extension = formats[image.format]
+            image.verify()
+        file.stream.seek(0)
+    except (OSError, ValueError, Image.DecompressionBombError) as error:
+        raise ValueError('Invalid image upload') from error
+
+    unique_name = f'{secrets.token_hex(16)}.{extension}'
+    subfolder = 'profile_pics' if folder_type == 'profile' else 'rooms'
+    folder = Path(BASE_DIR, 'static', 'uploads', subfolder)
+    folder.mkdir(parents=True, exist_ok=True)
+    file.save(folder / unique_name)
+    return f'uploads/{subfolder}/{unique_name}'
+
+
+def verify_form_csrf():
+    try:
+        validate_csrf(request.form.get('csrf_token') or request.headers.get('X-CSRFToken'))
+    except ValidationError:
+        abort(400)
+
+
+def room_form_values():
+    values = {field: request.form.get(field, '').strip() for field in ('title', 'location', 'description')}
+    if not all(0 < len(values[field]) <= limit for field, limit in (
+        ('title', 200), ('location', 200), ('description', 5000)
+    )):
+        raise ValueError('Invalid listing text')
+
+    price = payment_amount(request.form.get('price'))
+    if price is None or price > 1_000_000:
+        raise ValueError('Invalid nightly rate')
+
+    start = request.form.get('available_from', '')
+    end = request.form.get('available_to', '')
+    if start or end:
+        if (start and datetime.fromisoformat(start).date().isoformat() != start
+                or end and datetime.fromisoformat(end).date().isoformat() != end
+                or start and end and start >= end):
+            raise ValueError('Invalid availability dates')
+
+    return {
+        **values,
+        'price_per_night': float(price),
+        'available_from': start or None,
+        'available_to': end or None,
+        'amenities': [value.strip()[:100] for value in request.form.getlist('amenities')[:30] if value.strip()],
+    }
+
 
 # ===================== TEMPLATE & SECURITY =====================
 @app.template_filter('datetimeformat')
@@ -318,6 +365,7 @@ def inject_global_data():
         'tr': tr,
         'theme_url': theme_url,
         'language_token': generate_csrf,
+        'csrf_token': generate_csrf,
         'profile_complete': is_profile_complete(user),
         'get_room_image': lambda img: url_for('static', filename=img) if img and not img.startswith('http') else (img or theme_url('logo.png'))
     }
@@ -391,17 +439,21 @@ def google_callback():
 def signup():
     destination = local_return_path(request.values.get('next'))
     if request.method == 'POST':
+        verify_form_csrf()
         email = request.form.get('email', '').strip().lower()
         username = request.form.get('username', '').strip()
         password = request.form.get('password', '')
 
+        if not 1 <= len(username) <= 100:
+            flash(tr('Enter a name up to 100 characters.', 'সর্বোচ্চ ১০০ অক্ষরের নাম দিন।'), 'warning')
+            return redirect(url_for('signup', next=destination))
         if not is_allowed_email(email):
             flash(tr('Please use a valid email address.', 'একটি সঠিক ইমেইল ঠিকানা দিন।'), 'danger')
             return redirect(url_for('signup', next=destination))
         if get_user_by_email(email):
             flash(tr('Email already registered!', 'এই ইমেইল ঠিকানায় ইতিমধ্যে অ্যাকাউন্ট আছে।'), 'danger')
             return redirect(url_for('signup', next=destination))
-        if not is_strong_password(password):
+        if len(password) > 128 or not is_strong_password(password):
             flash(tr('Password too weak!', 'আরও শক্তিশালী পাসওয়ার্ড ব্যবহার করুন।'), 'danger')
             return redirect(url_for('signup', next=destination))
 
@@ -421,10 +473,11 @@ def signup():
 def login():
     destination = local_return_path(request.values.get('next'))
     if request.method == 'POST':
+        verify_form_csrf()
         email = request.form.get('email', '').strip().lower()
         password = request.form.get('password', '')
         u = get_user_by_email(email)
-        if u and u.password and check_password_hash(u.password, password):
+        if u and u.password and len(password) <= 128 and check_password_hash(u.password, password):
             if u.blocked:
                 flash(tr('Account blocked.', 'অ্যাকাউন্ট বন্ধ করা হয়েছে।'), 'danger')
                 return redirect(url_for('login', next=destination))
@@ -591,75 +644,84 @@ def room_detail(room_id):
 
 @app.route('/post-room', methods=['GET', 'POST'])
 def post_room():
-    if 'user_id' not in session: return redirect(url_for('login'))
-    user = get_user_by_id(session['user_id'])
-    if not user or not is_profile_complete(user):
+    user = get_user_by_id(session.get('user_id'))
+    if not user or user.blocked:
+        return redirect(url_for('login'))
+    if not is_profile_complete(user):
         flash(tr('Please complete your profile first.', 'আগে আপনার প্রোফাইল পূরণ করুন।'), 'warning')
         return redirect(url_for('profile'))
 
     if request.method == 'POST':
+        verify_form_csrf()
         try:
+            values = room_form_values()
             img = save_uploaded_file(request.files.get('room_image'), 'room')
-            room = Room(
-                title=request.form['title'],
-                description=request.form['description'],
-                location=request.form['location'],
-                price_per_night=float(request.form['price']),
-                image_url=img,
-                owner_id=user.id,
-                available_from=request.form.get('available_from'),
-                available_to=request.form.get('available_to'),
-                amenities=request.form.getlist('amenities')
-            )
-            db.session.add(room)
+            db.session.add(Room(owner_id=user.id, image_url=img, **values))
             db.session.commit()
             flash(tr('Room posted successfully!', 'কক্ষ যোগ করা হয়েছে।'), 'success')
-            return redirect(url_for('profile'))
-        except Exception as e:
+            return redirect(url_for('profile'), code=303)
+        except ValueError:
             db.session.rollback()
-            flash(f'Error: {str(e)}', 'danger')
+            flash(tr('Check your listing details, dates and image.', 'আবাসনের তথ্য, তারিখ ও ছবি যাচাই করুন।'), 'warning')
+        except Exception:
+            db.session.rollback()
+            logger.exception('Room could not be posted')
+            flash(tr('Could not save the listing.', 'আবাসনটি সংরক্ষণ করা যায়নি।'), 'danger')
     return render_template('post_room.html')
+
 
 @app.route('/edit-room/<int:room_id>', methods=['GET', 'POST'])
 def edit_room(room_id):
-    if 'user_id' not in session: return redirect(url_for('login'))
-    room = db.session.get(Room, room_id)
-    if not room or room.owner_id != session['user_id']:
-        return redirect(url_for('profile'))
+    user = get_user_by_id(session.get('user_id'))
+    if not user or user.blocked:
+        return redirect(url_for('login'))
+    room = db.session.get(Room, room_id, with_for_update=request.method == 'POST')
+    if not room or room.owner_id != user.id:
+        abort(404)
     if request.method == 'POST':
+        verify_form_csrf()
         try:
-            for f in ['title', 'description', 'location', 'available_from', 'available_to']:
-                setattr(room, f, request.form.get(f))
-            room.price_per_night = float(request.form['price'])
-            room.amenities = request.form.getlist('amenities')
+            values = room_form_values()
             img = save_uploaded_file(request.files.get('room_image'), 'room')
-            if img: room.image_url = img
+            for field, value in values.items():
+                setattr(room, field, value)
+            if img:
+                room.image_url = img
             db.session.commit()
             flash(tr('Room updated successfully!', 'কক্ষের তথ্য হালনাগাদ হয়েছে।'), 'success')
-            return redirect(url_for('profile'))
-        except Exception as e:
+            return redirect(url_for('profile'), code=303)
+        except ValueError:
             db.session.rollback()
-            flash(f'Error: {str(e)}', 'danger')
+            flash(tr('Check your listing details, dates and image.', 'আবাসনের তথ্য, তারিখ ও ছবি যাচাই করুন।'), 'warning')
+        except Exception:
+            db.session.rollback()
+            logger.exception('Room could not be edited')
+            flash(tr('Could not update the listing.', 'আবাসনের তথ্য হালনাগাদ করা যায়নি।'), 'danger')
     return render_template('edit_room.html', room=room)
 
-@app.route('/delete-room/<int:room_id>', methods=['POST'])
+
+@app.post('/delete-room/<int:room_id>')
 def delete_room(room_id):
-    if 'user_id' not in session: return redirect(url_for('login'))
-    room = db.session.get(Room, room_id)
-    if not room or room.owner_id != session['user_id']:
-        return redirect(url_for('profile'))
+    user = get_user_by_id(session.get('user_id'))
+    if not user or user.blocked:
+        return redirect(url_for('login'))
+    verify_form_csrf()
+    room = db.session.get(Room, room_id, with_for_update=True)
+    if not room or room.owner_id != user.id:
+        abort(404)
+    if Booking.query.filter_by(room_id=room_id).first():
+        flash(tr('A listing with booking history cannot be deleted.', 'বুকিংয়ের ইতিহাস থাকলে আবাসন মুছে ফেলা যায় না।'), 'warning')
+        return redirect(url_for('profile'), code=303)
     try:
-        if room.image_url and not room.image_url.startswith('http'):
-            try:
-                os.remove(os.path.join(BASE_DIR, 'static', room.image_url))
-            except: pass
         db.session.delete(room)
         db.session.commit()
         flash(tr('Room deleted!', 'কক্ষ মুছে ফেলা হয়েছে।'), 'success')
-    except Exception as e:
+    except Exception:
         db.session.rollback()
-        flash(f'Error: {str(e)}', 'danger')
-    return redirect(url_for('profile'))
+        logger.exception('Room could not be deleted')
+        flash(tr('Could not delete the listing.', 'আবাসনটি মুছে ফেলা যায়নি।'), 'danger')
+    return redirect(url_for('profile'), code=303)
+
 
 FIRST_BOOKING_CODE = 'FIRSTHERE'
 
@@ -707,29 +769,33 @@ def apply_booking_promo(booking, code, offer=None):
 @app.route('/book/<int:room_id>', methods=['POST'])
 def book_room(room_id):
     if 'user_id' not in session: return redirect(url_for('login'))
+    verify_form_csrf()
     user = get_user_by_id(session['user_id'])
-    if not user or not is_profile_complete(user):
+    if not user or user.blocked or not is_profile_complete(user):
         flash(tr('Please complete your profile first.', 'আগে আপনার প্রোফাইল পূরণ করুন।'), 'warning')
         return redirect(url_for('profile'))
 
     dates = search_dates(request.form.get('checkin'), request.form.get('checkout'))
-    if not dates:
-        flash(tr('Choose a check-out date after check-in.', 'চেক-ইনের পরে চেক-আউটের তারিখ বেছে নিন।'), 'warning')
+    if not dates or dates[0] < datetime.now(ZoneInfo('Asia/Dhaka')).date().isoformat():
+        flash(tr('Choose future stay dates with check-out after check-in.', 'আজ থেকে পরবর্তী তারিখ বেছে নিন এবং চেক-ইনের পর চেক-আউট দিন।'), 'warning')
         return redirect(url_for('room_detail', room_id=room_id))
 
     ci, co = dates
     nights = (datetime.fromisoformat(co) - datetime.fromisoformat(ci)).days
-    room = available_rooms(Room.query.filter_by(id=room_id), ci, co).first()
+    room = available_rooms(Room.query.filter_by(id=room_id), ci, co).with_for_update().first()
     if not room:
         flash(tr('This stay is unavailable for those dates.', 'এই তারিখগুলোতে এই আবাসনটি খালি নেই।'), 'warning')
         return redirect(url_for('room_detail', room_id=room_id))
 
-    total = room.price_per_night * nights
+    total = payment_amount(room.price_per_night * nights)
+    if total is None:
+        flash(tr('This listing has an invalid rate. Contact support.', 'এই আবাসনের মূল্য সঠিক নয়। সহায়তা নিন।'), 'warning')
+        return redirect(url_for('room_detail', room_id=room_id))
     coupon_code = request.form.get('coupon_code', '').strip().upper()[:50]
     try:
         booking = Booking(
             room_id=room_id, user_id=user.id, checkin=ci, checkout=co,
-            original_amount=total, total_amount=total,
+            original_amount=float(total), total_amount=float(total),
         )
         db.session.get(User, user.id, with_for_update=True)
         db.session.add(booking)
@@ -756,12 +822,21 @@ def payment_under_review(booking_id):
 @app.route('/payment/<int:booking_id>')
 def payment_page(booking_id):
     b = db.session.get(Booking, booking_id)
-    if not b or b.user_id != session.get('user_id'):
+    if not b or b.user_id != session.get('user_id') or b.user.blocked:
         return redirect(url_for('profile'))
+    under_review = payment_under_review(booking_id)
+    wallet_enabled = wallet_schema_ready()
+    balance = wallet_balance(b.user_id) if wallet_enabled else 0
+    amount = wallet_booking_amount(b)
+    wallet_can_pay = (
+        wallet_enabled and 0 < amount <= balance and b.status == 'pending_payment'
+        and b.payment_status == 'unpaid' and not under_review
+    )
     return render_template(
         'payment.html', booking=b, payment_token=generate_csrf(),
         uddoktapay_enabled=bool(app.config['UDDOKTAPAY_API_KEY']),
-        under_review=payment_under_review(booking_id),
+        under_review=under_review, wallet_enabled=wallet_enabled,
+        wallet_balance_minor=balance, wallet_can_pay=wallet_can_pay,
     )
 
 @app.post('/payment/<int:booking_id>/promo')
@@ -772,7 +847,7 @@ def payment_promo(booking_id):
         abort(400)
 
     booking = db.session.get(Booking, booking_id, with_for_update=True)
-    if not booking or booking.user_id != session.get('user_id'):
+    if not booking or booking.user_id != session.get('user_id') or booking.user.blocked:
         abort(404)
     code = request.form.get('coupon_code', '').strip().upper()[:50]
     try:
@@ -803,7 +878,7 @@ def uddoktapay_request(endpoint, payload):
 @app.post('/payment/<int:booking_id>/uddoktapay')
 def uddoktapay_checkout(booking_id):
     booking = db.session.get(Booking, booking_id, with_for_update=True)
-    if not booking or booking.user_id != session.get('user_id'):
+    if not booking or booking.user_id != session.get('user_id') or booking.user.blocked:
         abort(404)
     try:
         validate_csrf(request.form.get('csrf_token'))
@@ -931,6 +1006,235 @@ def uddoktapay_webhook():
     return jsonify({'status': 'success'})
 
 
+# ===================== WALLET =====================
+@app.cli.command('init-wallet')
+def init_wallet_schema():
+    """Create the wallet tables on an existing database."""
+    db.metadata.create_all(db.engine, tables=[
+        WalletAccount.__table__, WalletEntry.__table__, WalletTopUp.__table__,
+    ])
+
+
+def wallet_current_user():
+    user = get_user_by_id(session.get('user_id'))
+    if user and user.blocked:
+        abort(403)
+    return user
+
+
+@app.get('/wallet')
+def wallet_page():
+    user = wallet_current_user()
+    if not user:
+        return redirect(url_for('login'))
+    if not wallet_schema_ready():
+        flash(tr('The wallet will be available after setup.', 'সেটআপের পরে ওয়ালেট পাওয়া যাবে।'), 'info')
+        return redirect(url_for('profile'))
+    entries = WalletEntry.query.filter_by(user_id=user.id).order_by(WalletEntry.id.desc()).limit(50).all()
+    topups = WalletTopUp.query.filter_by(user_id=user.id).order_by(WalletTopUp.created_at.desc()).limit(10).all()
+    return render_template(
+        'wallet.html', wallet_balance_minor=wallet_balance(user.id), wallet_entries=entries,
+        wallet_topups=topups, wallet_request_id=str(uuid4()), wallet_token=generate_csrf(),
+        uddoktapay_enabled=bool(app.config['UDDOKTAPAY_API_KEY']),
+    )
+
+
+@app.post('/wallet/top-up')
+def wallet_topup():
+    user = wallet_current_user()
+    if not user:
+        return redirect(url_for('login'))
+    verify_form_csrf()
+    if not app.config['UDDOKTAPAY_API_KEY'] or not wallet_schema_ready():
+        abort(503)
+    try:
+        reference = str(UUID(request.form.get('request_id', '')))
+        amount = amount_to_minor(request.form.get('amount'))
+        if not MIN_TOPUP_MINOR <= amount <= MAX_TOPUP_MINOR:
+            raise WalletError('Enter an amount from ৳10 to ৳100,000.')
+    except WalletError as error:
+        flash(str(error), 'warning')
+        return redirect(url_for('wallet_page'), code=303)
+    except ValueError:
+        abort(400)
+
+    created = wallet_insert(WalletTopUp.__table__, {
+        'id': reference, 'user_id': user.id, 'amount_minor': amount,
+    }, 'id')
+    if not created:
+        previous = db.session.get(WalletTopUp, reference)
+        if previous.user_id != user.id or previous.amount_minor != amount:
+            abort(409)
+        if previous.status == 'pending' and previous.checkout_url:
+            return redirect(previous.checkout_url, code=303)
+        return redirect(url_for('wallet_page'), code=303)
+
+    site = app.config['UDDOKTAPAY_SITE_URL']
+    payload = {
+        'full_name': user.username,
+        'email': user.email,
+        'amount': f'{Decimal(amount) / 100:.2f}',
+        'metadata': {'travellerstop_wallet_topup_id': reference},
+        'redirect_url': site + url_for('wallet_topup_return'),
+        'cancel_url': site + url_for('wallet_page'),
+        'webhook_url': site + url_for('wallet_topup_webhook'),
+        'return_type': 'GET',
+    }
+    db.session.commit()
+    try:
+        gateway = uddoktapay_request('checkout-v2', payload)
+        redirect_url = checkout_url(gateway, app.config['UDDOKTAPAY_API_URL'])
+    except (requests.RequestException, ValueError):
+        db.session.execute(
+            db.update(WalletTopUp).where(
+                WalletTopUp.id == reference, WalletTopUp.status == 'pending',
+            ).values(status='failed'),
+        )
+        db.session.commit()
+        logger.warning('Could not start wallet top-up %s', reference)
+        flash(tr('Could not start the top-up. Please try again.', 'ওয়ালেটে টাকা যোগ করা যায়নি। আবার চেষ্টা করুন।'), 'warning')
+        return redirect(url_for('wallet_page'), code=303)
+
+    db.session.execute(
+        db.update(WalletTopUp).where(
+            WalletTopUp.id == reference, WalletTopUp.status == 'pending',
+        ).values(checkout_url=redirect_url),
+    )
+    db.session.commit()
+    return redirect(redirect_url, code=303)
+
+
+def verify_wallet_topup(invoice_id):
+    if not isinstance(invoice_id, str) or not invoice_id.strip() or len(invoice_id) > 80:
+        abort(400)
+    if not app.config['UDDOKTAPAY_API_KEY'] or not wallet_schema_ready():
+        abort(503)
+    try:
+        payment = uddoktapay_request('verify-payment', {'invoice_id': invoice_id})
+    except (requests.RequestException, ValueError):
+        abort(502)
+    if payment.get('status') != 'COMPLETED':
+        abort(409)
+    metadata = payment.get('metadata')
+    reference = metadata.get('travellerstop_wallet_topup_id') if isinstance(metadata, dict) else None
+    if not isinstance(reference, str) or len(reference) != 36:
+        abort(422)
+    try:
+        amount = amount_to_minor(payment.get('amount'))
+    except WalletError:
+        abort(422)
+
+    # Claim the top-up conditionally so concurrent callbacks cannot replace
+    # its invoice or credit funds twice, even on SQLite.
+    try:
+        user_id = db.session.execute(
+            db.update(WalletTopUp).where(
+                WalletTopUp.id == reference,
+                WalletTopUp.amount_minor == amount,
+                WalletTopUp.invoice_id.is_(None),
+            ).values(status='completed', invoice_id=invoice_id).returning(WalletTopUp.user_id),
+        ).scalar_one_or_none()
+        if user_id is None:
+            previous = db.session.get(WalletTopUp, reference)
+            if not previous or previous.amount_minor != amount:
+                abort(422)
+            if previous.invoice_id != invoice_id:
+                abort(409)
+            return previous.user_id
+
+        post_wallet_entry(
+            user_id, amount, 'topup', f'topup:{reference}', 'UddoktaPay top-up',
+        )
+        db.session.commit()
+        return user_id
+    except (IntegrityError, WalletError):
+        db.session.rollback()
+        logger.warning('Could not credit verified wallet top-up %s', reference)
+        abort(409)
+
+
+@app.get('/wallet/top-up/return')
+def wallet_topup_return():
+    try:
+        user_id = verify_wallet_topup(request.args.get('invoice_id'))
+    except HTTPException:
+        flash(tr('Top-up verification is pending or unavailable. Check your wallet before retrying.',
+                 'টপ-আপ যাচাই অপেক্ষমাণ অথবা করা যাচ্ছে না। আবার চেষ্টা করার আগে ওয়ালেট দেখুন।'), 'warning')
+    else:
+        if user_id == session.get('user_id'):
+            flash(tr('Wallet top-up confirmed.', 'ওয়ালেটে টাকা যোগ হয়েছে।'), 'success')
+    return redirect(url_for('wallet_page'))
+
+
+@app.post('/wallet/top-up/webhook')
+def wallet_topup_webhook():
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        payload = request.form
+    verify_wallet_topup(payload.get('invoice_id'))
+    return jsonify({'status': 'success'})
+
+
+def wallet_booking_amount(booking):
+    amount = payment_amount(booking.total_amount)
+    if amount is None:
+        return 0
+    try:
+        return amount_to_minor(amount)
+    except WalletError:
+        return 0
+
+
+@app.post('/payment/<int:booking_id>/wallet')
+def wallet_checkout(booking_id):
+    user = wallet_current_user()
+    if not user:
+        return redirect(url_for('login'))
+    verify_form_csrf()
+    if not wallet_schema_ready():
+        abort(503)
+    booking = db.session.get(Booking, booking_id, with_for_update=True)
+    if not booking or booking.user_id != user.id:
+        abort(404)
+
+    # Use the same room lock as gateway confirmation before testing availability.
+    db.session.get(Room, booking.room_id, with_for_update=True)
+    if db.session.get_bind().dialect.name == 'sqlite':
+        db.session.execute(db.update(Room).where(Room.id == booking.room_id).values(id=Room.id))
+        db.session.refresh(booking)
+    minor = wallet_booking_amount(booking)
+    try:
+        if (
+            not minor or booking.status != 'pending_payment' or booking.payment_status != 'unpaid'
+            or payment_under_review(booking_id)
+        ):
+            raise WalletError('Wallet payment is unavailable for this booking.')
+        if not available_rooms(Room.query.filter_by(id=booking.room_id), booking.checkin, booking.checkout).first():
+            raise WalletError('This stay is no longer available for those dates.')
+        if not post_wallet_entry(user.id, -minor, 'booking', f'booking:{booking_id}', f'Booking #{booking_id}'):
+            raise WalletError('This booking has already been paid from your wallet.')
+
+        db.session.add(Payment(
+            booking_id=booking_id, user_id=user.id, name=user.username, method='wallet',
+            amount=float(Decimal(minor) / 100), trxid=f'wallet:{booking_id}', status='CONFIRMED',
+        ))
+        booking.payment_status = 'paid'
+        booking.status = 'confirmed'
+        db.session.commit()
+    except WalletError as error:
+        db.session.rollback()
+        flash(str(error), 'warning')
+        return redirect(url_for('payment_page', booking_id=booking_id), code=303)
+    except IntegrityError:
+        db.session.rollback()
+        flash(tr('Could not complete the wallet payment. Check the booking before retrying.',
+                 'ওয়ালেট পেমেন্ট সম্পন্ন হয়নি। আবার চেষ্টা করার আগে বুকিংটি দেখুন।'), 'warning')
+        return redirect(url_for('payment_page', booking_id=booking_id), code=303)
+
+    flash(tr('Booking paid from your wallet.', 'ওয়ালেট থেকে বুকিংয়ের টাকা পরিশোধ হয়েছে।'), 'success')
+    return redirect(url_for('profile'), code=303)
+
+
 @app.post('/pay')
 def pay():
     return jsonify({
@@ -939,18 +1243,37 @@ def pay():
     }), 410
 
 
-@app.route('/cancel-booking/<int:booking_id>', methods=['POST'])
+@app.post('/cancel-booking/<int:booking_id>')
 def cancel_booking(booking_id):
-    if 'user_id' not in session: return jsonify({"success": False}), 401
-    b = db.session.get(Booking, booking_id, with_for_update=True)
-    if not b or b.user_id != session['user_id']: return jsonify({"success": False}), 403
-    try:
-        b.status = 'cancel_requested' if b.payment_status == 'paid' else 'cancelled'
+    wants_json = request.is_json or request.accept_mimetypes.best == 'application/json'
+    user = get_user_by_id(session.get('user_id'))
+    if not user or user.blocked:
+        return (jsonify({'success': False}), 401) if wants_json else redirect(url_for('login'))
+    verify_form_csrf()
+    booking = db.session.get(Booking, booking_id, with_for_update=True)
+    if not booking or booking.user_id != user.id:
+        abort(404)
+
+    if booking.status in ('confirmed', 'pending_payment'):
+        booking.status = 'cancel_requested' if booking.payment_status == 'paid' else 'cancelled'
         db.session.commit()
-        return jsonify({"success": True, "message": "Cancellation request submitted."})
-    except:
-        db.session.rollback()
-        return jsonify({"success": False, "message": "Database error"})
+
+    if booking.status == 'cancel_requested':
+        message = tr('Cancellation submitted for review.', 'বাতিলের অনুরোধ পর্যালোচনার জন্য জমা হয়েছে।')
+    elif booking.status == 'cancelled':
+        message = tr('Booking cancelled.', 'বুকিং বাতিল হয়েছে।')
+    else:
+        message = tr('This booking cannot be cancelled.', 'এই বুকিংটি বাতিল করা যায় না।')
+        if wants_json:
+            return jsonify({'success': False, 'message': message}), 409
+        flash(message, 'warning')
+        return redirect(url_for('profile'), code=303)
+
+    if wants_json:
+        return jsonify({'success': True, 'message': message})
+    flash(message, 'success')
+    return redirect(url_for('profile'), code=303)
+
 
 # ===================== PROFILE =====================
 @app.route('/profile')
@@ -958,7 +1281,7 @@ def profile():
     if 'user_id' not in session:
         return redirect(url_for('login'))
     user = get_user_by_id(session.get('user_id'))
-    if not user:
+    if not user or user.blocked:
         session.clear()
         return redirect(url_for('login'))
     return render_template('profile.html', user=user, my_rooms=user.rooms, my_bookings=user.bookings)
@@ -969,14 +1292,21 @@ def update_profile():
         return jsonify({"success": False, "message": tr('Please login first.', 'আগে সাইন ইন করুন।')}), 401
 
     user = get_user_by_id(session.get('user_id'))
-    if not user:
+    if not user or user.blocked:
         return jsonify({"success": False, "message": tr('User not found.', 'ব্যবহারকারীকে পাওয়া যায়নি।')}), 404
 
+    verify_form_csrf()
     try:
-        for field in ['phone', 'location', 'profession', 'qualification', 'nid']:
+        for field, limit in (
+            ('phone', 20), ('location', 200), ('profession', 100), ('qualification', 100), ('nid', 50)
+        ):
             if field in request.form:
-                value = request.form.get(field, '').strip()
-                setattr(user, field, value if value else None)
+                value = request.form.get(field, '').strip() or None
+                if value and len(value) > limit:
+                    raise ValueError('Profile field exceeds its length limit')
+                if field == 'nid' and value != user.nid:
+                    user.nid_verified = False
+                setattr(user, field, value)
 
         file = request.files.get('profile_pic')
         if file and file.filename:
@@ -990,87 +1320,310 @@ def update_profile():
             "message": tr('Profile updated successfully!', 'প্রোফাইল হালনাগাদ হয়েছে।'),
             "profile_pic": url_for('static', filename=user.profile_pic) if user.profile_pic else None
         })
-    except Exception as e:
+    except ValueError:
         db.session.rollback()
-        logger.error(f"Profile Update Error: {e}")
+        return jsonify({'success': False, 'message': tr(
+            'Check the profile fields and choose a valid image.', 'প্রোফাইলের তথ্য ও ছবিটি যাচাই করুন।'
+        )}), 400
+    except Exception:
+        db.session.rollback()
+        logger.exception('Profile update failed')
         return jsonify({"success": False, "message": tr('Server error. Please try again.', 'সার্ভারে সমস্যা হয়েছে। আবার চেষ্টা করুন।')}), 500
 
 # ===================== ADMIN ROUTES =====================
-@app.route('/admin')
+def require_admin(write=False):
+    user = get_user_by_id(session.get('user_id'))
+    if not user or not user.is_admin or user.blocked:
+        abort(403)
+    if write:
+        try:
+            validate_csrf(request.form.get('csrf_token'))
+        except ValidationError:
+            abort(400)
+    return user
+
+
+def render_admin(section, **context):
+    response = make_response(render_template(
+        'admin.html', section=section, admin_token=generate_csrf(), **context,
+    ))
+    response.headers['Cache-Control'] = 'no-store'
+    return response
+
+
+@app.get('/admin')
 def admin():
-    if not session.get('is_admin'): return redirect(url_for('index'))
-    return render_template('admin.html',
-                         users=User.query.all(),
-                         rooms=Room.query.all(),
-                         coupons=Coupon.query.all(),
-                         bookings=Booking.query.order_by(Booking.booked_at.desc()).all(),
-                         payments=Payment.query.order_by(Payment.time.desc()).all())
+    require_admin()
+    return render_admin(
+        'overview',
+        guest_count=User.query.count(),
+        listing_count=Room.query.count(),
+        cancellation_count=Booking.query.filter_by(status='cancel_requested').count(),
+        review_count=Payment.query.filter_by(status='REVIEW_REQUIRED').count(),
+        recent_bookings=Booking.query.order_by(Booking.id.desc()).limit(6).all(),
+    )
 
-@app.route('/admin/block-user/<int:uid>')
+
+@app.get('/admin/<any(bookings,rooms,users,identity,payments):section>')
+def admin_section(section):
+    require_admin()
+    model = {'bookings': Booking, 'rooms': Room, 'users': User,
+             'identity': User, 'payments': Payment}[section]
+    statement = select(model)
+    if section == 'identity':
+        statement = statement.where(User.nid.is_not(None), User.nid != '')
+    if section == 'payments' and request.args.get('status') == 'review':
+        statement = statement.where(Payment.status == 'REVIEW_REQUIRED')
+    if section == 'bookings' and request.args.get('status') == 'cancellations':
+        statement = statement.where(Booking.status == 'cancel_requested')
+    page = db.paginate(statement.order_by(model.id.desc()), per_page=25, error_out=False)
+    return render_admin(section, page=page)
+
+
+@app.post('/admin/block-user/<int:uid>')
 def block_user(uid):
-    if not session.get('is_admin'): return redirect(url_for('index'))
-    u = db.session.get(User, uid)
-    if u:
-        u.blocked = not u.blocked
-        db.session.commit()
-    return redirect(url_for('admin'))
+    require_admin(write=True)
+    user = db.get_or_404(User, uid, with_for_update=True)
+    if user.is_admin:
+        abort(403)
+    action = request.form.get('action')
+    if action not in ('block', 'unblock'):
+        abort(400)
+    user.blocked = action == 'block'
+    db.session.commit()
+    flash('Account blocked.' if user.blocked else 'Account unblocked.', 'success')
+    return redirect(url_for('admin_section', section='users'), code=303)
 
-@app.route('/admin/verify-nid/<int:uid>')
+
+@app.post('/admin/verify-nid/<int:uid>')
 def verify_nid(uid):
-    if not session.get('is_admin'): return redirect(url_for('index'))
-    u = db.session.get(User, uid)
-    if u:
-        u.nid_verified = True
-        db.session.commit()
-    return redirect(url_for('admin'))
+    require_admin(write=True)
+    user = db.get_or_404(User, uid, with_for_update=True)
+    if not user.nid:
+        abort(409)
+    user.nid_verified = True
+    db.session.commit()
+    flash('Identity verified.', 'success')
+    return redirect(url_for('admin_section', section='identity'), code=303)
 
-@app.route('/admin/confirm-payment/<int:pid>')
+
+def admin_booking_payable(booking):
+    if booking.status != 'pending_payment' or booking.payment_status != 'unpaid':
+        return False
+    db.session.get(Room, booking.room_id, with_for_update=True)
+    return available_rooms(
+        Room.query.filter_by(id=booking.room_id), booking.checkin, booking.checkout,
+    ).first() is not None
+
+
+@app.post('/admin/confirm-payment/<int:pid>')
 def confirm_payment(pid):
-    if not session.get('is_admin'): return redirect(url_for('index'))
-    p = db.session.get(Payment, pid)
-    if p and p.status == 'PENDING' and p.method != 'uddoktapay':
-        b = db.session.get(Booking, p.booking_id, with_for_update=True)
-        if b and b.payment_status != 'paid' and b.status == 'pending_payment':
-            p.status = 'CONFIRMED'
-            b.payment_status = 'paid'
-            b.status = 'confirmed'
-            db.session.commit()
-    return redirect(url_for('admin'))
+    require_admin(write=True)
+    payment = db.get_or_404(Payment, pid)
+    booking = db.get_or_404(Booking, payment.booking_id, with_for_update=True)
+    payment = db.get_or_404(Payment, pid, with_for_update=True, populate_existing=True)
+    amount = payment_amount(payment.amount)
+    if (payment.status == 'PENDING' and payment.method not in ('uddoktapay', 'wallet')
+            and payment.user_id == booking.user_id
+            and amount is not None and amount == payment_amount(booking.total_amount)
+            and admin_booking_payable(booking) and not payment_under_review(booking.id)):
+        payment.status = 'CONFIRMED'
+        booking.payment_status = 'paid'
+        booking.status = 'confirmed'
+        db.session.commit()
+        flash('Payment confirmed.', 'success')
+    else:
+        flash('This payment cannot be confirmed. Check the amount and booking status.', 'warning')
+    return redirect(url_for('admin_section', section='payments'), code=303)
 
-@app.route('/admin/manual-confirm-booking/<int:bid>')
+
+@app.post('/admin/manual-confirm-booking/<int:bid>')
 def admin_manual_confirm(bid):
-    if not session.get('is_admin'): return redirect(url_for('index'))
-    b = db.session.get(Booking, bid)
-    if b:
-        b.payment_status = 'paid'
-        b.status = 'confirmed'
+    require_admin(write=True)
+    booking = db.get_or_404(Booking, bid, with_for_update=True)
+    reference = request.form.get('reference', '').strip()
+    amount = payment_amount(booking.total_amount)
+    if (not re.fullmatch(r'[\w-]{4,70}', reference, flags=re.ASCII)
+            or amount is None or not admin_booking_payable(booking)
+            or payment_under_review(booking.id)):
+        flash('Enter a valid payment reference for an available, unpaid booking.', 'warning')
+        return redirect(url_for('admin_section', section='bookings'), code=303)
+    db.session.add(Payment(
+        booking_id=booking.id, user_id=booking.user_id, name=booking.user.username,
+        method='admin_manual', amount=float(amount), trxid=f'manual:{reference}', status='CONFIRMED',
+    ))
+    booking.payment_status = 'paid'
+    booking.status = 'confirmed'
+    try:
         db.session.commit()
-    return redirect(url_for('admin'))
+        flash('Payment recorded and booking confirmed.', 'success')
+    except IntegrityError:
+        db.session.rollback()
+        flash('That payment reference is already in use.', 'warning')
+    return redirect(url_for('admin_section', section='bookings'), code=303)
 
-@app.route('/admin/approve-cancellation/<int:bid>')
+
+@app.post('/admin/approve-cancellation/<int:bid>')
 def admin_approve_cancellation(bid):
-    if not session.get('is_admin'): return redirect(url_for('index'))
-    b = db.session.get(Booking, bid)
-    if b and b.status == 'cancel_requested':
-        b.status = 'cancelled'
-        db.session.commit()
-    return redirect(url_for('admin'))
+    actor = require_admin(write=True)
+    booking = db.get_or_404(Booking, bid, with_for_update=True)
+    if booking.status == 'cancel_requested':
+        try:
+            message = 'Cancellation approved.'
+            if booking.payment_status == 'paid':
+                percent = request.form.get('refund_percent', type=int)
+                if percent not in (0, 50, 100):
+                    abort(400)
+                if percent:
+                    if not wallet_schema_ready():
+                        raise WalletError('Initialize wallet tables before crediting a refund.')
+                    payment = (
+                        Payment.query.filter(
+                            Payment.booking_id == booking.id, Payment.user_id == booking.user_id,
+                            Payment.status.in_(('CONFIRMED', 'PAID')),
+                        )
+                        .order_by(Payment.id).with_for_update().first()
+                    )
+                    if payment is None:
+                        raise WalletError('No confirmed payment is recorded. Review this booking before approving.')
+                    paid_minor = amount_to_minor(payment_amount(payment.amount))
+                    refund_minor = (paid_minor * percent + 50) // 100
+                    refund_payment_to_wallet(
+                        booking, payment, actor.id, 'Approved booking cancellation', amount_minor=refund_minor,
+                    )
+                    booking.payment_status = 'refunded' if refund_minor == paid_minor else 'partially_refunded'
+                    message = 'Cancellation approved and refund credited to the guest wallet.'
+            booking.status = 'cancelled'
+            db.session.commit()
+            flash(message, 'success')
+        except WalletError as error:
+            db.session.rollback()
+            flash(str(error), 'warning')
+    return redirect(url_for('admin_section', section='bookings'), code=303)
+
+
+@app.post('/admin/payments/<int:pid>/wallet-refund')
+def admin_refund_payment(pid):
+    actor = require_admin(write=True)
+    payment = db.get_or_404(Payment, pid)
+    booking = db.get_or_404(Booking, payment.booking_id, with_for_update=True)
+    payment = db.get_or_404(Payment, pid, with_for_update=True, populate_existing=True)
+    if payment.status == 'REVIEW_REQUIRED':
+        try:
+            if not wallet_schema_ready():
+                raise WalletError('Initialize wallet tables before crediting a refund.')
+            refund_payment_to_wallet(booking, payment, actor.id, 'Payment exception resolved by staff')
+            db.session.commit()
+            flash('Payment credited to the guest wallet.', 'success')
+        except WalletError as error:
+            db.session.rollback()
+            flash(str(error), 'warning')
+    return redirect(url_for('admin_section', section='payments'), code=303)
+
 
 @app.route('/admin/coupons', methods=['GET', 'POST'])
 def admin_coupons():
-    if not session.get('is_admin'): return redirect(url_for('index'))
+    require_admin(write=request.method == 'POST')
     if request.method == 'POST':
-        try:
-            c = Coupon(code=request.form['code'].upper(),
-                      discount_percent=int(request.form['discount']),
-                      max_uses=int(request.form['max_uses']))
-            db.session.add(c)
-            db.session.commit()
-            flash('Coupon created!', 'success')
-        except Exception as e:
-            db.session.rollback()
-            flash(f'Error: {str(e)}', 'danger')
-    return render_template('admin_coupons.html', coupons=Coupon.query.all())
+        code = request.form.get('code', '').strip().upper()
+        discount = request.form.get('discount', type=int)
+        limit = request.form.get('max_uses', type=int)
+        if (not re.fullmatch(r'[A-Z0-9_-]{3,50}', code)
+                or code == FIRST_BOOKING_CODE or not discount or not 1 <= discount <= 90
+                or not limit or not 1 <= limit <= 100_000):
+            flash('Use a unique code, a 1–90% discount and a limit between 1 and 100,000.', 'warning')
+        else:
+            db.session.add(Coupon(code=code, discount_percent=discount, max_uses=limit))
+            try:
+                db.session.commit()
+                flash('Coupon created.', 'success')
+            except IntegrityError:
+                db.session.rollback()
+                flash('That coupon code is already in use.', 'warning')
+        return redirect(url_for('admin_coupons'), code=303)
+    page = db.paginate(select(Coupon).order_by(Coupon.id.desc()), per_page=25, error_out=False)
+    return render_admin('coupons', page=page)
+
+
+@app.post('/admin/coupons/<int:coupon_id>/status')
+def admin_coupon_status(coupon_id):
+    require_admin(write=True)
+    coupon = db.get_or_404(Coupon, coupon_id, with_for_update=True)
+    action = request.form.get('action')
+    if action not in ('activate', 'deactivate'):
+        abort(400)
+    coupon.active = action == 'activate'
+    db.session.commit()
+    flash('Coupon status updated.', 'success')
+    return redirect(url_for('admin_coupons'), code=303)
+
+
+@app.get('/admin/wallets')
+def admin_wallets():
+    require_admin()
+    if not wallet_schema_ready():
+        return render_admin('wallets', wallet_unavailable=True)
+    query = request.args.get('q', '').strip()[:100]
+    statement = select(User).order_by(User.id.desc())
+    if query:
+        statement = statement.where(or_(
+            User.username.icontains(query, autoescape=True),
+            User.email.icontains(query, autoescape=True),
+        ))
+    page = db.paginate(statement, per_page=25, error_out=False)
+    accounts = WalletAccount.query.filter(WalletAccount.user_id.in_([user.id for user in page.items])).all()
+    return render_admin('wallets', page=page, query=query, balances={
+        account.user_id: account.balance_minor for account in accounts
+    })
+
+
+@app.get('/admin/wallets/<int:uid>')
+def admin_wallet(uid):
+    require_admin()
+    if not wallet_schema_ready():
+        return render_admin('wallets', wallet_unavailable=True)
+    user = db.get_or_404(User, uid)
+    account = db.session.get(WalletAccount, user.id)
+    page = db.paginate(
+        select(WalletEntry).where(WalletEntry.user_id == user.id).order_by(WalletEntry.id.desc()),
+        per_page=25, error_out=False,
+    )
+    topups = WalletTopUp.query.filter_by(user_id=user.id).order_by(WalletTopUp.id.desc()).limit(10).all()
+    return render_admin(
+        'wallets', wallet_user=user, balance_minor=account.balance_minor if account else 0,
+        page=page, topups=topups, operation=secrets.token_hex(16),
+    )
+
+
+@app.post('/admin/wallets/<int:uid>/adjust')
+def admin_wallet_adjust(uid):
+    actor = require_admin(write=True)
+    if not wallet_schema_ready():
+        abort(503)
+    db.get_or_404(User, uid)
+    raw_amount = request.form.get('amount', '')
+    direction = request.form.get('direction')
+    note = request.form.get('note', '').strip()
+    operation = request.form.get('operation', '')
+    if (not re.fullmatch(r'[0-9]{1,6}(?:\.[0-9]{1,2})?', raw_amount)
+            or direction not in ('credit', 'debit')
+            or not 1 <= len(note) <= 200 or not re.fullmatch(r'[0-9a-f]{32}', operation)):
+        abort(400)
+    amount = payment_amount(raw_amount)
+    if amount is None:
+        abort(400)
+    delta_minor = int(amount * 100) * (1 if direction == 'credit' else -1)
+    try:
+        added = post_wallet_entry(
+            uid, delta_minor, 'admin_adjustment', f'admin:{actor.id}:{operation}', note, actor.id,
+        )
+        db.session.commit()
+        flash('Wallet adjustment recorded.' if added else 'Wallet adjustment was already recorded.', 'success')
+    except WalletError as error:
+        db.session.rollback()
+        flash(str(error), 'warning')
+    return redirect(url_for('admin_wallet', uid=uid), code=303)
+
 
 # ===================== STATIC PAGES =====================
 @app.route('/about')
@@ -1091,18 +1644,22 @@ def privacy(): return render_template('privacy_policy.html')
 def cancellation_policy(): return render_template('cancellation_policy.html')
 
 # ===================== INIT =====================
+@app.cli.command('init-db')
 def init_db():
+    """Create the application tables and optionally bootstrap an admin account."""
     with app.app_context():
         db.create_all()
-        admin_email = os.getenv('ADMIN_EMAIL', 'admin@travellerstop.com')
-        admin_pass = os.getenv('ADMIN_PASSWORD', 'admin123')
-        if not User.query.filter_by(email=admin_email).first():
+        admin_email = os.getenv('ADMIN_EMAIL', '').strip().lower()
+        admin_pass = os.getenv('ADMIN_PASSWORD', '')
+        if admin_email and admin_pass and not get_user_by_email(admin_email):
+            if len(admin_pass) > 128 or not is_strong_password(admin_pass):
+                raise RuntimeError('ADMIN_PASSWORD must satisfy the site password requirements.')
             admin = User(username='Admin', email=admin_email,
                         password=generate_password_hash(admin_pass),
                         is_admin=True, role='admin', nid_verified=True)
             db.session.add(admin)
             db.session.commit()
-            logger.info(f"✅ Admin created: {admin_email}")
+            logger.info("Initial admin account created")
 
 if __name__ == '__main__':
     init_db()

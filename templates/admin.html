@@ -1,428 +1,268 @@
-{% extends "base.html" %}
+{% extends 'base.html' %}
 
-{% block title %}Admin Dashboard - Traveller Stop{% endblock %}
+{% block title %}{{ {'overview': 'Overview', 'identity': 'Identity review'}.get(section, section|capitalize) }} · Traveller Stop Admin{% endblock %}
+
+{% macro token() %}<input type="hidden" name="csrf_token" value="{{ admin_token }}">{% endmacro %}
+{% macro amount(value) %}৳{{ '%.2f'|format(value or 0) }}{% endmacro %}
+{% macro status(value) %}
+    <span class="admin-status" data-status="{{ (value or '')|lower }}">{{ (value or 'Unknown')|replace('_', ' ')|capitalize }}</span>
+{% endmacro %}
+{% macro pager(page) %}
+    {% if page.pages > 1 %}
+        <nav class="admin-pages" aria-label="Result pages">
+            {% set query = request.args.to_dict() %}
+            {% if page.has_prev %}
+                {% set _ = query.update({'page': page.prev_num}) %}
+                <a class="btn btn-outline-secondary btn-sm" href="?{{ query|urlencode }}">Previous</a>
+            {% endif %}
+            <span>Page {{ page.page }} of {{ page.pages }}</span>
+            {% if page.has_next %}
+                {% set _ = query.update({'page': page.next_num}) %}
+                <a class="btn btn-outline-secondary btn-sm" href="?{{ query|urlencode }}">Next</a>
+            {% endif %}
+        </nav>
+    {% endif %}
+{% endmacro %}
+{% macro booking_table(bookings, actions=False) %}
+    <div class="admin-table-scroll" tabindex="0" role="region" aria-label="Booking records">
+        <table class="admin-table">
+            <thead><tr><th scope="col">Booking</th><th scope="col">Dates</th><th scope="col">Total</th><th scope="col">Status</th>
+                {% if actions %}<th scope="col">Action</th>{% endif %}</tr></thead>
+            <tbody>
+            {% for booking in bookings %}
+                <tr>
+                    <th scope="row">#{{ booking.id }} · {{ booking.room.title }}<small>{{ booking.user.username }}</small></th>
+                    <td>{{ booking.checkin }}<small>to {{ booking.checkout }}</small></td>
+                    <td>{{ amount(booking.total_amount) }}</td>
+                    <td>{{ status(booking.status) }}<small>Payment {{ booking.payment_status|replace('_', ' ') }}</small></td>
+                    {% if actions %}
+                        <td>
+                        {% if booking.status == 'cancel_requested' %}
+                            <form method="post" class="admin-inline-form" action="{{ url_for('admin_approve_cancellation', bid=booking.id) }}">
+                                {{ token() }}
+                                {% if booking.payment_status == 'paid' %}
+                                    <label class="visually-hidden" for="refund-{{ booking.id }}">Refund amount for booking {{ booking.id }}</label>
+                                    <select id="refund-{{ booking.id }}" name="refund_percent" class="form-select form-select-sm" required>
+                                        <option value="" selected disabled>Choose refund</option>
+                                        <option value="100">Full wallet refund</option>
+                                        <option value="50">50% wallet refund</option>
+                                        <option value="0">No refund</option>
+                                    </select>
+                                {% endif %}
+                                <button class="btn btn-primary btn-sm" type="submit">Approve cancellation</button>
+                            </form>
+                        {% elif booking.status == 'pending_payment' and booking.payment_status == 'unpaid' %}
+                            <details class="admin-record-payment">
+                                <summary>Record payment</summary>
+                                <form method="post" action="{{ url_for('admin_manual_confirm', bid=booking.id) }}">
+                                    {{ token() }}
+                                    <label class="form-label" for="reference-{{ booking.id }}">Confirmed payment reference</label>
+                                    <input class="form-control form-control-sm mb-2" id="reference-{{ booking.id }}" name="reference"
+                                           minlength="4" maxlength="70" pattern="[a-zA-Z0-9_\-]{4,70}" required>
+                                    <button class="btn btn-outline-secondary btn-sm" type="submit">Confirm paid</button>
+                                </form>
+                            </details>
+                        {% else %}—{% endif %}
+                        </td>
+                    {% endif %}
+                </tr>
+            {% else %}
+                <tr><td class="admin-empty" colspan="{{ 5 if actions else 4 }}">No bookings found.</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+{% endmacro %}
 
 {% block content %}
-
-<div class="container-fluid">
-    <div class="row">
-
-        <!-- Sidebar / Mobile Nav -->
-        <div class="col-lg-3 col-xl-2 bg-dark text-white p-4 admin-sidebar">
-            <div class="d-flex align-items-center mb-4 d-none d-lg-flex">
-                <h4 class="mb-0 fw-bold">
-                    <i class="fas fa-user-shield me-2"></i> Admin Panel
-                </h4>
+<link rel="stylesheet" href="{{ url_for('static', filename='admin.css') }}">
+<div class="admin-console">
+    <div class="container">
+        <header class="admin-header">
+            <div>
+                <p class="admin-kicker">Traveller Stop administration</p>
+                <h1>{{ {'overview': 'Overview', 'identity': 'Identity review', 'wallets': 'Guest wallets'}.get(section, section|capitalize) }}</h1>
             </div>
-            
-            <div class="nav flex-row-mobile gap-2">
-                <a href="#" onclick="showSection('dashboard')" class="nav-link active" id="nav-dashboard">
-                    <i class="fas fa-tachometer-alt"></i> <span>Dashboard</span>
-                </a>
-                <a href="#" onclick="showSection('bookings')" class="nav-link" id="nav-bookings">
-                    <i class="fas fa-calendar-check"></i> <span>Bookings</span>
-                </a>
-                <a href="#" onclick="showSection('users')" class="nav-link" id="nav-users">
-                    <i class="fas fa-users"></i> <span>Users</span>
-                </a>
-                <a href="#" onclick="showSection('payments')" class="nav-link" id="nav-payments">
-                    <i class="fas fa-money-bill-wave"></i> <span>Payments</span>
-                </a>
-                <a href="#" onclick="showSection('coupons')" class="nav-link" id="nav-coupons">
-                    <i class="fas fa-tags"></i> <span>Coupons</span>
-                </a>
-                <a href="#" onclick="showSection('nid')" class="nav-link" id="nav-nid">
-                    <i class="fas fa-id-card"></i> <span>NID</span>
-                </a>
-            </div>
+            <a class="btn btn-outline-secondary" href="{{ url_for('index') }}">View public site <span aria-hidden="true">↗</span></a>
+        </header>
+        {% set navigation = [
+            ('overview', 'Overview', 'chart-line', url_for('admin')),
+            ('bookings', 'Bookings', 'calendar-check', url_for('admin_section', section='bookings')),
+            ('rooms', 'Listings', 'house', url_for('admin_section', section='rooms')),
+            ('users', 'Users', 'users', url_for('admin_section', section='users')),
+            ('identity', 'Identity', 'id-card', url_for('admin_section', section='identity')),
+            ('payments', 'Payments', 'credit-card', url_for('admin_section', section='payments')),
+            ('coupons', 'Coupons', 'ticket', url_for('admin_coupons')),
+            ('wallets', 'Wallets', 'wallet', url_for('admin_wallets')),
+        ] %}
+        <div class="admin-layout">
+            <nav class="admin-navigation" aria-label="Administration">
+                {% for key, label, icon, link in navigation %}
+                    <a href="{{ link }}" {% if section == key %}aria-current="page"{% endif %}><i class="fa-solid fa-{{ icon }}" aria-hidden="true"></i> {{ label }}</a>
+                {% endfor %}
+            </nav>
 
-            <hr class="text-secondary my-4 d-none d-lg-block">
-
-            <a href="{{ url_for('logout') }}" class="nav-link text-danger d-none d-lg-block">
-                <i class="fas fa-sign-out-alt me-2"></i> Logout
-            </a>
-        </div>
-
-        <!-- Main Content -->
-        <div class="col-lg-9 col-xl-10 p-4">
-
-            <div class="d-flex flex-wrap gap-2 justify-content-between align-items-center mb-4">
-                <h2 id="page-title" class="fw-bold">Admin Dashboard</h2>
-                <div>
-                    <button class="btn btn-outline-secondary me-2" onclick="location.reload()">
-                        <i class="fas fa-sync-alt"></i> Refresh
-                    </button>
-                    <span class="text-muted">Welcome, Admin</span>
-                </div>
-            </div>
-
-            <!-- ==================== DASHBOARD ==================== -->
-            <div id="section-dashboard">
-                <div class="row g-4">
-                    <div class="col-md-3">
-                        <div class="card shadow-sm h-100 border-0">
-                            <div class="card-body text-center">
-                                <h5 class="text-muted">Total Users</h5>
-                                <h2 class="text-primary fw-bold">{{ users|length }}</h2>
-                            </div>
-                        </div>
+            <div class="admin-workspace">
+                {% if section == 'overview' %}
+                    <div class="admin-metrics">
+                        {% for label, count, link in [
+                            ('Registered users', guest_count, url_for('admin_section', section='users')),
+                            ('Room listings', listing_count, url_for('admin_section', section='rooms')),
+                            ('Cancellation requests', cancellation_count, url_for('admin_section', section='bookings', status='cancellations')),
+                            ('Payments to review', review_count, url_for('admin_section', section='payments', status='review')),
+                        ] %}
+                            <a class="admin-metric" href="{{ link }}"><span>{{ label }}</span><strong>{{ count }}</strong></a>
+                        {% endfor %}
                     </div>
-                    <div class="col-md-3">
-                        <div class="card shadow-sm h-100 border-0">
-                            <div class="card-body text-center">
-                                <h5 class="text-muted">Total Rooms</h5>
-                                <h2 class="text-success fw-bold">{{ rooms|length }}</h2>
-                            </div>
-                        </div>
-                    </div>
-                    <div class="col-md-3">
-                        <div class="card shadow-sm h-100 border-0">
-                            <div class="card-body text-center">
-                                <h5 class="text-muted">Pending Bookings</h5>
-                                <h2 class="text-warning fw-bold">
-                                    {{ bookings|rejectattr('payment_status', 'equalto', 'paid')|list|length }}
-                                </h2>
-                            </div>
-                        </div>
-                    </div>
-                    <div class="col-md-3">
-                        <div class="card shadow-sm h-100 border-0">
-                            <div class="card-body text-center">
-                                <h5 class="text-muted">Total Revenue</h5>
-                                <h2 class="text-danger fw-bold">
-                                    ৳{{ payments|sum(attribute='amount')|default(0)|round(0) }}
-                                </h2>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-            </div>
+                    <section class="admin-panel">
+                        <div class="admin-panel-header"><h2>Recent bookings</h2><a href="{{ url_for('admin_section', section='bookings') }}">All bookings</a></div>
+                        {{ booking_table(recent_bookings) }}
+                    </section>
 
-            <!-- ==================== USERS MANAGEMENT ==================== -->
-            <div id="section-users" class="d-none">
-                <div class="d-flex justify-content-between align-items-center mb-3">
-                    <h4>Users Management</h4>
-                </div>
-                <div class="card shadow">
-                    <div class="table-responsive">
-                        <table class="table table-hover mb-0">
-                            <thead class="table-dark">
-                                <tr>
-                                    <th>ID</th>
-                                    <th>Username</th>
-                                    <th>Email</th>
-                                    <th>Phone</th>
-                                    <th>Location</th>
-                                    <th>NID</th>
-                                    <th>Status</th>
-                                    <th>Action</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                {% for user in users %}
-                                <tr>
-                                    <td>#{{ user.id }}</td>
-                                    <td>{{ user.username }}</td>
-                                    <td>{{ user.email }}</td>
-                                    <td>{{ user.phone|default('—') }}</td>
-                                    <td>{{ user.location|default('—') }}</td>
-                                    <td>{{ user.nid|default('—') }}</td>
-                                    <td>
-                                        {% if user.blocked %}
-                                            <span class="badge bg-danger">Blocked</span>
+                {% elif section == 'bookings' %}
+                    <section class="admin-panel">
+                        <div class="admin-panel-header">
+                            <h2>{{ 'Cancellation requests' if request.args.get('status') == 'cancellations' else 'All bookings' }}</h2>
+                            {% if request.args.get('status') == 'cancellations' %}
+                                <a href="{{ url_for('admin_section', section='bookings') }}">All bookings</a>
+                            {% else %}
+                                <a href="{{ url_for('admin_section', section='bookings', status='cancellations') }}">Cancellation requests</a>
+                            {% endif %}
+                        </div>
+                        {{ booking_table(page.items, true) }}
+                    </section>
+
+                {% elif section in ('users', 'identity') %}
+                    <section class="admin-panel">
+                        <div class="admin-panel-header"><h2>{{ 'Submitted identity records' if section == 'identity' else 'Registered users' }}</h2></div>
+                        <div class="admin-table-scroll" tabindex="0" role="region" aria-label="User records">
+                            <table class="admin-table">
+                                <thead><tr><th scope="col">Name</th><th scope="col">Email</th><th scope="col">{{ 'ID number' if section == 'identity' else 'Role' }}</th><th scope="col">Status</th><th scope="col">Action</th></tr></thead>
+                                <tbody>
+                                {% for user in page.items %}
+                                    <tr>
+                                        <th scope="row">{{ user.username }}<small>User #{{ user.id }}</small></th>
+                                        <td>{{ user.email }}</td>
+                                        {% if section == 'identity' %}
+                                            <td>{{ user.nid }}</td>
+                                            <td>{{ status('verified' if user.nid_verified else 'pending') }}</td>
+                                            <td>{% if not user.nid_verified %}
+                                                <form method="post" action="{{ url_for('verify_nid', uid=user.id) }}">{{ token() }}<button class="btn btn-outline-secondary btn-sm" type="submit">Mark verified</button></form>
+                                            {% else %}—{% endif %}</td>
                                         {% else %}
-                                            <span class="badge bg-success">Active</span>
+                                            <td>{{ 'Administrator' if user.is_admin else user.role|capitalize }}</td>
+                                            <td>{{ status('blocked' if user.blocked else 'active') }}</td>
+                                            <td class="admin-row-actions">
+                                                <a href="{{ url_for('admin_wallet', uid=user.id) }}">Wallet</a>
+                                                {% if not user.is_admin %}
+                                                    <form method="post" action="{{ url_for('block_user', uid=user.id) }}">{{ token() }}
+                                                        <button class="btn btn-outline-secondary btn-sm" type="submit" name="action" value="{{ 'unblock' if user.blocked else 'block' }}">{{ 'Unblock' if user.blocked else 'Block' }}</button>
+                                                    </form>
+                                                {% endif %}
+                                            </td>
                                         {% endif %}
-                                    </td>
-                                    <td>
-                                        <a href="{{ url_for('block_user', uid=user.id) }}" 
-                                           class="btn btn-sm {{ 'btn-danger' if not user.blocked else 'btn-success' }}">
-                                            {{ 'Block' if not user.blocked else 'Unblock' }}
-                                        </a>
-                                    </td>
-                                </tr>
+                                    </tr>
+                                {% else %}
+                                    <tr><td colspan="5" class="admin-empty">No records found.</td></tr>
                                 {% endfor %}
-                            </tbody>
-                        </table>
-                    </div>
-                </div>
-            </div>
-
-            <!-- ==================== NID VERIFICATION ==================== -->
-            <div id="section-nid" class="d-none">
-                <h4 class="mb-3">NID / Passport Verification</h4>
-                <div class="card shadow">
-                    <div class="table-responsive">
-                        <table class="table table-hover mb-0">
-                            <thead class="table-dark">
-                                <tr>
-                                    <th>ID</th>
-                                    <th>Username</th>
-                                    <th>Email</th>
-                                    <th>NID Number</th>
-                                    <th>Status</th>
-                                    <th>Action</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                {% for user in users %}
-                                {% if user.nid %}
-                                <tr>
-                                    <td>#{{ user.id }}</td>
-                                    <td>{{ user.username }}</td>
-                                    <td>{{ user.email }}</td>
-                                    <td><strong>{{ user.nid }}</strong></td>
-                                    <td>
-                                        <span class="badge {% if user.nid_verified %}bg-success{% else %}bg-warning{% endif %}">
-                                            {{ 'Verified' if user.nid_verified else 'Pending' }}
-                                        </span>
-                                    </td>
-                                    <td>
-                                        {% if not user.nid_verified %}
-                                        <a href="{{ url_for('verify_nid', uid=user.id) }}" 
-                                           class="btn btn-sm btn-success">
-                                            <i class="fas fa-check"></i> Verify
-                                        </a>
-                                        {% else %}
-                                        <span class="badge bg-secondary">Verified</span>
-                                        {% endif %}
-                                    </td>
-                                </tr>
-                                {% endif %}
-                                {% endfor %}
-                            </tbody>
-                        </table>
-                    </div>
-                </div>
-            </div>
-
-            <!-- ==================== PAYMENTS ==================== -->
-            <div id="section-payments" class="d-none">
-                <h4 class="mb-3">Payment Records</h4>
-                <div class="card shadow">
-                    <div class="table-responsive">
-                        <table class="table table-hover mb-0">
-                            <thead class="table-dark">
-                                <tr>
-                                    <th>ID</th>
-                                    <th>Method</th>
-                                    <th>Amount</th>
-                                    <th>TRXID</th>
-                                    <th>Status</th>
-                                    <th>Time</th>
-                                    <th>Action</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                {% for p in payments %}
-                                <tr>
-                                    <td>#{{ p.id }}</td>
-                                    <td>{{ p.method }}</td>
-                                    <td>৳{{ p.amount }}</td>
-                                    <td><code>{{ p.trxid }}</code></td>
-                                    <td>
-                                        <span class="badge {% if p.status == 'PAID' or p.status == 'CONFIRMED' %}bg-success{% else %}bg-warning{% endif %}">
-                                            {{ p.status }}
-                                        </span>
-                                    </td>
-                                    <td>{{ p.time|datetimeformat }}</td>
-                                    <td>
-                                        {% if p.status == 'PENDING' and p.method != 'uddoktapay' %}
-                                        <a href="{{ url_for('confirm_payment', pid=p.id) }}" 
-                                           class="btn btn-sm btn-primary">
-                                            Confirm
-                                        </a>
-                                        {% else %}
-                                        <span class="badge bg-secondary">Confirmed</span>
-                                        {% endif %}
-                                    </td>
-                                </tr>
-                                {% endfor %}
-                            </tbody>
-                        </table>
-                    </div>
-                </div>
-            </div>
-
-            <!-- ==================== BOOKINGS ==================== -->
-            <div id="section-bookings" class="d-none">
-                <h4 class="mb-3">Booking Management</h4>
-                <div class="card shadow">
-                    <div class="table-responsive">
-                        <table class="table table-hover mb-0">
-                            <thead class="table-dark">
-                                <tr>
-                                    <th>ID</th>
-                                    <th>User ID</th>
-                                    <th>Room ID</th>
-                                    <th>Check-in</th>
-                                    <th>Check-out</th>
-                                    <th>Amount</th>
-                                    <th>Status</th>
-                                    <th>Payment</th>
-                                    <th class="pe-4 text-end">Action</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                {% for b in bookings %}
-                                <tr>
-                                    <td>#{{ b.id }}</td>
-                                    <td>#{{ b.user_id }}</td>
-                                    <td>#{{ b.room_id }}</td>
-                                    <td>{{ b.checkin }}</td>
-                                    <td>{{ b.checkout }}</td>
-                                    <td>৳{{ b.total_amount }}</td>
-                                    <td>
-                                        <span class="badge 
-                                        {% if b.status == 'confirmed' %}bg-success
-                                        {% elif b.status == 'pending_payment' %}bg-warning
-                                        {% elif b.status == 'cancel_requested' %}bg-info
-                                        {% elif b.status == 'cancelled' %}bg-danger
-                                        {% else %}bg-secondary{% endif %}">
-                                            {{ b.status|upper|replace('_', ' ') }}
-                                        </span>
-                                    </td>
-                                    <td>
-                                        <span class="badge {% if b.payment_status == 'paid' %}bg-success{% else %}bg-danger{% endif %}">
-                                            {{ b.payment_status|upper }}
-                                        </span>
-                                    </td>
-                                    <td class="pe-4 text-end">
-                                        {% if b.payment_status != 'paid' and b.status == 'pending_payment' %}
-                                        <a href="{{ url_for('admin_manual_confirm', bid=b.id) }}" 
-                                           class="btn btn-sm btn-outline-success rounded-pill px-3"
-                                           onclick="return confirm('Manually confirm payment for this booking?');">
-                                            Confirm
-                                        </a>
-                                        {% endif %}
-                                        {% if b.status == 'cancel_requested' %}
-                                        <a href="{{ url_for('admin_approve_cancellation', bid=b.id) }}" 
-                                           class="btn btn-sm btn-danger rounded-pill px-3"
-                                           onclick="return confirm('Approve cancellation and mark as cancelled?');">
-                                            Approve Cancel
-                                        </a>
-                                        {% endif %}
-                                    </td>
-                                </tr>
-                                {% endfor %}
-                            </tbody>
-                        </table>
-                    </div>
-                </div>
-            </div>
-
-            <!-- ==================== COUPONS ==================== -->
-            <div id="section-coupons" class="d-none">
-                <div class="d-flex justify-content-between align-items-center mb-3">
-                    <h4>Coupon Management</h4>
-                    <button class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#addCouponModal">
-                        <i class="fas fa-plus"></i> Add New Coupon
-                    </button>
-                </div>
-                <div class="card shadow">
-                    <div class="table-responsive">
-                        <table class="table table-hover mb-0">
-                            <thead class="table-dark">
-                                <tr>
-                                    <th>ID</th>
-                                    <th>Code</th>
-                                    <th>Discount</th>
-                                    <th>Usage</th>
-                                    <th>Status</th>
-                                    <th>Created At</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                {% for c in coupons %}
-                                <tr>
-                                    <td>#{{ c.id }}</td>
-                                    <td><code>{{ c.code }}</code></td>
-                                    <td>{{ c.discount_percent }}%</td>
-                                    <td>{{ c.used }} / {{ c.max_uses }}</td>
-                                    <td>
-                                        <span class="badge {% if c.active %}bg-success{% else %}bg-danger{% endif %}">
-                                            {{ 'Active' if c.active else 'Inactive' }}
-                                        </span>
-                                    </td>
-                                    <td>{{ c.created_at|datetimeformat }}</td>
-                                </tr>
-                                {% endfor %}
-                            </tbody>
-                        </table>
-                    </div>
-                </div>
-            </div>
-
-            <!-- Add Coupon Modal -->
-            <div class="modal fade" id="addCouponModal" tabindex="-1">
-                <div class="modal-dialog">
-                    <div class="modal-content">
-                        <div class="modal-header">
-                            <h5 class="modal-title">Add New Coupon</h5>
-                            <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                                </tbody>
+                            </table>
                         </div>
-                        <form method="POST" action="{{ url_for('admin_coupons') }}">
-                            <div class="modal-body">
-                                <div class="mb-3">
-                                    <label class="form-label">Coupon Code</label>
-                                    <input type="text" name="code" class="form-control" required style="text-transform: uppercase;">
-                                </div>
-                                <div class="mb-3">
-                                    <label class="form-label">Discount Percent (%)</label>
-                                    <input type="number" name="discount" class="form-control" min="1" max="100" required>
-                                </div>
-                                <div class="mb-3">
-                                    <label class="form-label">Max Uses</label>
-                                    <input type="number" name="max_uses" class="form-control" min="1" required>
-                                </div>
-                            </div>
-                            <div class="modal-footer">
-                                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
-                                <button type="submit" class="btn btn-primary">Create Coupon</button>
-                            </div>
+                    </section>
+
+                {% elif section == 'rooms' %}
+                    <section class="admin-panel">
+                        <div class="admin-panel-header"><h2>Room listings</h2></div>
+                        <div class="admin-table-scroll" tabindex="0" role="region" aria-label="Room listings">
+                            <table class="admin-table">
+                                <thead><tr><th scope="col">Listing</th><th scope="col">Host</th><th scope="col">Location</th><th scope="col">Price per night</th></tr></thead>
+                                <tbody>
+                                {% for room in page.items %}
+                                    <tr><th scope="row"><a href="{{ url_for('room_detail', room_id=room.id) }}">{{ room.title }}</a></th><td>{{ room.owner.username }}</td><td>{{ room.location }}</td><td>{{ amount(room.price_per_night) }}</td></tr>
+                                {% else %}
+                                    <tr><td colspan="4" class="admin-empty">No rooms listed.</td></tr>
+                                {% endfor %}
+                                </tbody>
+                            </table>
+                        </div>
+                    </section>
+
+                {% elif section == 'payments' %}
+                    <section class="admin-panel">
+                        <div class="admin-panel-header">
+                            <h2>{{ 'Payments awaiting review' if request.args.get('status') == 'review' else 'Payment records' }}</h2>
+                            {% if request.args.get('status') == 'review' %}
+                                <a href="{{ url_for('admin_section', section='payments') }}">All payments</a>
+                            {% else %}
+                                <a href="{{ url_for('admin_section', section='payments', status='review') }}">Needs review</a>
+                            {% endif %}
+                        </div>
+                        <div class="admin-table-scroll" tabindex="0" role="region" aria-label="Payment records">
+                            <table class="admin-table">
+                                <thead><tr><th scope="col">Payment</th><th scope="col">Method</th><th scope="col">Amount</th><th scope="col">Reference</th><th scope="col">Status</th><th scope="col">Action</th></tr></thead>
+                                <tbody>
+                                {% for payment in page.items %}
+                                    <tr>
+                                        <th scope="row">#{{ payment.id }}<small>Booking #{{ payment.booking_id }} · {{ payment.time|datetimeformat }}</small></th>
+                                        <td>{{ (payment.method or 'Unknown')|replace('_', ' ') }}</td>
+                                        <td>{{ amount(payment.amount) }}</td>
+                                        <td><small class="admin-reference">{{ payment.trxid or '—' }}</small></td>
+                                        <td>{{ status(payment.status) }}</td>
+                                        <td>
+                                            {% if payment.status == 'PENDING' and payment.method not in ('uddoktapay', 'wallet') %}
+                                                <form method="post" action="{{ url_for('confirm_payment', pid=payment.id) }}">{{ token() }}<button class="btn btn-outline-secondary btn-sm" type="submit">Confirm payment</button></form>
+                                            {% elif payment.status == 'REVIEW_REQUIRED' %}
+                                                <form method="post" action="{{ url_for('admin_refund_payment', pid=payment.id) }}">{{ token() }}<button class="btn btn-outline-secondary btn-sm" type="submit">Refund to wallet</button></form>
+                                            {% else %}—{% endif %}
+                                        </td>
+                                    </tr>
+                                {% else %}
+                                    <tr><td colspan="6" class="admin-empty">No payments found.</td></tr>
+                                {% endfor %}
+                                </tbody>
+                            </table>
+                        </div>
+                    </section>
+
+                {% elif section == 'coupons' %}
+                    <section class="admin-panel">
+                        <div class="admin-panel-header"><h2>Create a coupon</h2></div>
+                        <form class="admin-edit-form" method="post" action="{{ url_for('admin_coupons') }}">
+                            {{ token() }}
+                            <div><label class="form-label" for="coupon-code">Code</label><input class="form-control" id="coupon-code" name="code" minlength="3" maxlength="50" pattern="[A-Za-z0-9_\-]{3,50}" required></div>
+                            <div><label class="form-label" for="coupon-discount">Discount (%)</label><input class="form-control" id="coupon-discount" name="discount" type="number" min="1" max="90" required></div>
+                            <div><label class="form-label" for="coupon-limit">Usage limit</label><input class="form-control" id="coupon-limit" name="max_uses" type="number" min="1" max="100000" value="100" required></div>
+                            <button class="btn btn-primary" type="submit">Create coupon</button>
                         </form>
-                    </div>
-                </div>
-            </div>
+                    </section>
+                    <section class="admin-panel">
+                        <div class="admin-panel-header"><h2>Coupons</h2></div>
+                        <div class="admin-table-scroll" tabindex="0" role="region" aria-label="Coupon records">
+                            <table class="admin-table">
+                                <thead><tr><th scope="col">Code</th><th scope="col">Discount</th><th scope="col">Uses</th><th scope="col">Status</th><th scope="col">Action</th></tr></thead>
+                                <tbody>
+                                {% for coupon in page.items %}
+                                    <tr>
+                                        <th scope="row">{{ coupon.code }}</th><td>{{ coupon.discount_percent }}%</td><td>{{ coupon.used or 0 }} / {{ coupon.max_uses }}</td>
+                                        <td>{{ status('active' if coupon.active else 'inactive') }}</td>
+                                        <td><form method="post" action="{{ url_for('admin_coupon_status', coupon_id=coupon.id) }}">{{ token() }}
+                                            <button class="btn btn-outline-secondary btn-sm" type="submit" name="action" value="{{ 'deactivate' if coupon.active else 'activate' }}">{{ 'Deactivate' if coupon.active else 'Activate' }}</button>
+                                        </form></td>
+                                    </tr>
+                                {% else %}
+                                    <tr><td colspan="5" class="admin-empty">No coupons created.</td></tr>
+                                {% endfor %}
+                                </tbody>
+                            </table>
+                        </div>
+                    </section>
 
+                {% elif section == 'wallets' %}
+                    {% include 'admin_wallets.html' %}
+                {% endif %}
+                {% if page is defined %}{{ pager(page) }}{% endif %}
+            </div>
         </div>
     </div>
 </div>
-
-{% endblock %}
-
-{% block scripts %}
-<script>
-function showSection(section) {
-    // Hide all sections
-    document.querySelectorAll('[id^="section-"]').forEach(el => {
-        el.classList.add('d-none');
-    });
-    
-    // Show selected
-    const target = document.getElementById(`section-${section}`);
-    if (target) target.classList.remove('d-none');
-
-    // Update active nav
-    document.querySelectorAll('.admin-sidebar .nav-link').forEach(link => link.classList.remove('active'));
-    const activeLink = document.getElementById(`nav-${section}`);
-    if (activeLink) activeLink.classList.add('active');
-
-    // Update title
-    const titles = {
-        'dashboard': 'Admin Dashboard',
-        'bookings': 'Booking Management',
-        'users': 'Users Management',
-        'payments': 'Payment Records',
-        'coupons': 'Coupon Management',
-        'nid': 'NID Verification'
-    };
-    document.getElementById('page-title').textContent = titles[section] || 'Admin Panel';
-}
-
-// Initialize on load
-window.onload = function() {
-    showSection('dashboard');
-};
-</script>
 {% endblock %}

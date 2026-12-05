@@ -1,0 +1,127 @@
+.admin-console {
+    --admin-ink: #271e1b;
+    --admin-muted: #665753;
+    --admin-line: #e6dbd5;
+    --admin-accent: #812f21;
+    padding: clamp(1.5rem, 4vw, 4rem) 0;
+    color: var(--admin-ink);
+    background: #f7f2ed;
+}
+
+.admin-header,
+.admin-panel-header,
+.admin-row-actions,
+.admin-pages {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: .75rem;
+}
+
+.admin-header { margin-bottom: 1.5rem; }
+.admin-header h1 { font-size: clamp(1.8rem, 5vw, 3.25rem); margin: 0; }
+.admin-kicker { color: var(--admin-muted); font-weight: 700; margin-bottom: .4rem; }
+.admin-layout { display: grid; grid-template-columns: minmax(9rem, 12rem) minmax(0, 1fr); gap: 1.5rem; }
+.admin-workspace { min-width: 0; }
+.admin-navigation {
+    display: grid;
+    align-content: start;
+    gap: .35rem;
+    padding: .65rem;
+    border: 1px solid var(--admin-line);
+    border-radius: 1rem;
+    background: #fff;
+}
+
+.admin-navigation a {
+    display: flex;
+    align-items: center;
+    gap: .55rem;
+    padding: .65rem .75rem;
+    color: var(--admin-ink);
+    text-decoration: none;
+    border-radius: .6rem;
+    font-weight: 650;
+    white-space: nowrap;
+}
+
+.admin-navigation i { width: 1.1rem; }
+.admin-navigation a:hover { background: #f7f2ed; }
+.admin-navigation a[aria-current="page"] { background: #f1e1d9; color: var(--admin-accent); }
+
+.admin-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .75rem; margin-bottom: 1rem; }
+.admin-panel,
+.admin-metric {
+    border: 1px solid var(--admin-line);
+    border-radius: 1rem;
+    background: #fff;
+}
+
+.admin-metric { display: grid; padding: 1rem; color: var(--admin-muted); text-decoration: none; }
+.admin-metric:hover { border-color: var(--admin-accent); color: var(--admin-accent); }
+.admin-metric strong { font-size: 1.75rem; color: var(--admin-ink); }
+.admin-panel + .admin-panel { margin-top: 1rem; }
+.admin-panel-header,
+.admin-edit-form,
+.admin-wallet-overview { padding: 1rem 1.2rem; }
+.admin-panel-header h2 { font-size: 1.2rem; margin: 0; }
+.admin-wallet-overview strong { font-size: 1.7rem; }
+.admin-table-scroll { overflow-x: auto; }
+.admin-table { min-width: 100%; border-collapse: collapse; }
+.admin-table th,
+.admin-table td {
+    border-top: 1px solid var(--admin-line);
+    padding: .75rem 1.2rem;
+    text-align: start;
+    vertical-align: top;
+}
+
+.admin-table thead { white-space: nowrap; color: var(--admin-muted); background: #fcf8f5; font-size: .82rem; }
+.admin-table tbody tr:hover { background: #fdfbf9; }
+.admin-table small { display: block; color: var(--admin-muted); font-weight: 450; }
+.admin-reference { overflow-wrap: anywhere; max-width: 16rem; }
+.admin-status {
+    display: inline-block;
+    border-radius: 999px;
+    padding: .22rem .55rem;
+    font-size: .8rem;
+    font-weight: 650;
+    background: #f6eee8;
+    color: #624236;
+    white-space: nowrap;
+}
+
+.admin-status:is([data-status="active"], [data-status="confirmed"], [data-status="verified"], [data-status="completed"]) {
+    background: #def1e6;
+    color: #184931;
+}
+
+.admin-status:is([data-status="review_required"], [data-status="cancel_requested"], [data-status="pending_payment"]) {
+    background: #f8ebce;
+    color: #624510;
+}
+
+.admin-status:is([data-status="refunded"], [data-status="cancelled"], [data-status="blocked"]) {
+    background: #f9e7e3;
+    color: #762e21;
+}
+
+.admin-table .admin-empty { text-align: center; color: var(--admin-muted); padding-block: 2rem; }
+.admin-inline-form { display: grid; justify-items: start; gap: .4rem; }
+.admin-record-payment summary { color: var(--admin-accent); font-weight: 650; white-space: nowrap; }
+.admin-record-payment form { min-width: 12rem; padding-top: .5rem; }
+.admin-edit-form { display: flex; flex-wrap: wrap; align-items: end; gap: .75rem; }
+.admin-edit-form > div { flex: 1 1 9rem; }
+.admin-search { display: flex; gap: .4rem; }
+.admin-pages { justify-content: center; padding: 1rem; color: var(--admin-muted); }
+
+@media (max-width: 991px) {
+    .admin-layout { grid-template-columns: minmax(0, 1fr); gap: 1rem; }
+    .admin-navigation { display: flex; overflow-x: auto; }
+}
+
+@media (max-width: 575px) {
+    .admin-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .admin-panel-header, .admin-table th, .admin-table td { padding-inline: .8rem; }
+}

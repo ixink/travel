@@ -8,20 +8,47 @@
         <div class="booking-panel">
             {% if booking.payment_status == 'paid' %}
                 <p class="alert alert-success mb-0" role="status">{{ tr('This booking has been paid.', 'এই বুকিংয়ের পেমেন্ট সম্পন্ন হয়েছে।') }}</p>
+            {% elif booking.payment_status in ('refunded', 'partially_refunded') %}
+                <p class="alert alert-info mb-0" role="status">
+                    {% if booking.payment_status == 'refunded' %}
+                        {{ tr('This booking was refunded to your wallet.', 'এই বুকিংয়ের টাকা আপনার ওয়ালেটে ফেরত দেওয়া হয়েছে।') }}
+                    {% else %}
+                        {{ tr('A partial refund for this booking was credited to your wallet.', 'এই বুকিংয়ের আংশিক টাকা আপনার ওয়ালেটে ফেরত দেওয়া হয়েছে।') }}
+                    {% endif %}
+                    <a class="alert-link" href="{{ url_for('wallet_page') }}">{{ tr('View wallet', 'ওয়ালেট দেখুন') }}</a>
+                </p>
             {% elif under_review %}
                 <p class="alert alert-info mb-0" role="status">{{ tr('Your payment was received and is under review.', 'আপনার পেমেন্ট পাওয়া গেছে এবং পর্যালোচনার অপেক্ষায় আছে।') }}</p>
             {% elif booking.status != 'pending_payment' %}
                 <p class="mb-0">{{ tr('Payment is unavailable for this booking.', 'এই বুকিংয়ের জন্য পেমেন্ট করা যাচ্ছে না।') }}</p>
-            {% elif uddoktapay_enabled %}
-                <h2>{{ tr('Pay with UddoktaPay', 'উদ্যোক্তাপে দিয়ে পেমেন্ট করুন') }}</h2>
-                <p>{{ tr('Choose your payment method on UddoktaPay. Your booking is confirmed after verification.', 'উদ্যোক্তাপে-তে পেমেন্ট পদ্ধতি বেছে নিন। পেমেন্ট যাচাই হলে বুকিং নিশ্চিত হবে।') }}</p>
-                <form method="post" action="{{ url_for('uddoktapay_checkout', booking_id=booking.id) }}">
-                    <input type="hidden" name="csrf_token" value="{{ payment_token }}">
-                    <button class="btn btn-primary" type="submit">{{ tr('Continue to UddoktaPay', 'উদ্যোক্তাপে-তে যান') }}</button>
-                </form>
             {% else %}
-                <h2>{{ tr('Online payment is temporarily unavailable', 'অনলাইন পেমেন্ট সাময়িকভাবে বন্ধ') }}</h2>
-                <p class="mb-0">{{ tr('Your booking is awaiting payment. Try again later or contact support.', 'আপনার বুকিং পেমেন্টের অপেক্ষায় আছে। পরে আবার চেষ্টা করুন অথবা সহায়তার জন্য যোগাযোগ করুন।') }}</p>
+                {% if uddoktapay_enabled %}
+                    <h2>{{ tr('Pay with UddoktaPay', 'উদ্যোক্তাপে দিয়ে পেমেন্ট করুন') }}</h2>
+                    <p>{{ tr('Choose your payment method on UddoktaPay. Your booking is confirmed after verification.', 'উদ্যোক্তাপে-তে পেমেন্ট পদ্ধতি বেছে নিন। পেমেন্ট যাচাই হলে বুকিং নিশ্চিত হবে।') }}</p>
+                    <form method="post" action="{{ url_for('uddoktapay_checkout', booking_id=booking.id) }}">
+                        <input type="hidden" name="csrf_token" value="{{ payment_token }}">
+                        <button class="btn btn-primary" type="submit">{{ tr('Continue to UddoktaPay', 'উদ্যোক্তাপে-তে যান') }}</button>
+                    </form>
+                {% elif not wallet_can_pay %}
+                    <h2>{{ tr('Online payment is temporarily unavailable', 'অনলাইন পেমেন্ট সাময়িকভাবে বন্ধ') }}</h2>
+                    <p class="mb-0">{{ tr('Your booking is awaiting payment. Try again later or contact support.', 'আপনার বুকিং পেমেন্টের অপেক্ষায় আছে। পরে আবার চেষ্টা করুন অথবা সহায়তার জন্য যোগাযোগ করুন।') }}</p>
+                {% endif %}
+
+                {% if wallet_enabled %}
+                    <section{% if uddoktapay_enabled or not wallet_can_pay %} class="border-top mt-4 pt-4"{% endif %} aria-labelledby="wallet-payment-heading">
+                        <h2 id="wallet-payment-heading">{{ tr('Pay from your wallet', 'ওয়ালেট থেকে পেমেন্ট করুন') }}</h2>
+                        <p>{{ tr('Available balance', 'ব্যবহারযোগ্য ব্যালেন্স') }} <span class="fw-bold">৳{{ wallet_balance_minor | wallet_money }}</span></p>
+                        {% if wallet_can_pay %}
+                            <form method="post" action="{{ url_for('wallet_checkout', booking_id=booking.id) }}">
+                                <input type="hidden" name="csrf_token" value="{{ payment_token }}">
+                                <button class="btn btn-outline-primary" type="submit">{{ tr('Pay ৳', 'পেমেন্ট করুন ৳') }}{{ '%.2f' | format(booking.total_amount) }}</button>
+                            </form>
+                        {% else %}
+                            <p class="text-muted mb-2">{{ tr('Wallet payment is currently unavailable for this booking.', 'এই বুকিংয়ের জন্য এখন ওয়ালেট থেকে পেমেন্ট করা যাচ্ছে না।') }}</p>
+                            <a href="{{ url_for('wallet_page') }}">{{ tr('Open your wallet', 'ওয়ালেট খুলুন') }}</a>
+                        {% endif %}
+                    </section>
+                {% endif %}
             {% endif %}
         </div>
         <aside class="booking-panel">

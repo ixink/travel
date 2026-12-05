@@ -38,6 +38,7 @@
                 <a class="btn btn-primary w-100" href="{{ url_for('profile') }}">{{ tr('Go to your profile', 'আমার প্রোফাইলে যান') }}</a>
             {% else %}
                 <form action="{{ url_for('book_room', room_id=room.id) }}" method="post" class="form-stack" id="booking-form">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                     <div class="booking-dates">
                         <div>
                             <label class="form-label" for="checkin">{{ tr('Check-in', 'চেক-ইন') }}</label>

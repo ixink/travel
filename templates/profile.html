@@ -19,7 +19,7 @@
                              class="profile-avatar shadow"
                              alt="{{ tr('Profile Picture', 'প্রোফাইল ছবি') }}">
 
-                        <h3 class="fw-bold mt-3 mb-1" id="displayUsername">{{ user.username }}</h3>
+                        <h1 class="h3 fw-bold mt-3 mb-1" id="displayUsername">{{ user.username }}</h1>
                         <p class="text-muted small mb-3" id="displayEmail">{{ user.email }}</p>
 
                         {% if user.nid_verified %}
@@ -65,8 +65,11 @@
             <div class="col-lg-8">
 
                 <!-- My Bookings -->
-                <div class="d-flex justify-content-between align-items-center mb-3">
-                    <h4 class="fw-bold mb-0">{{ tr('My Bookings', 'আমার বুকিং') }}</h4>
+                <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+                    <h2 class="h4 fw-bold mb-0">{{ tr('My bookings', 'আমার বুকিং') }}</h2>
+                    <a class="btn btn-outline-primary" href="{{ url_for('wallet_page') }}">
+                        <i class="fas fa-wallet me-1" aria-hidden="true"></i>{{ tr('Open wallet', 'ওয়ালেট খুলুন') }}
+                    </a>
                 </div>
 
                 <div class="card border-0 shadow-sm rounded-4 mb-5">
@@ -82,13 +85,47 @@
                                         </div>
                                     </div>
                                     <div class="text-end">
-                                        <div class="fw-bold text-primary fs-5">৳{{ booking.total_amount }}</div>
-                                        <span class="badge bg-dark rounded-pill mt-1">{{ booking.status | replace('_', ' ') | title }}</span>
-                                        {% if booking.status == 'pending_payment' and booking.payment_status != 'paid' %}
+                                        <div class="fw-bold text-primary fs-5">{% if booking.total_amount is not none %}৳{{ '%.2f' | format(booking.total_amount) }}{% else %}—{% endif %}</div>
+                                        {% if booking.payment_status in ('refunded', 'partially_refunded') %}
+                                            <span class="badge text-bg-success rounded-pill">
+                                                {% if booking.payment_status == 'refunded' %}
+                                                    {{ tr('Refunded to wallet', 'ওয়ালেটে টাকা ফেরত হয়েছে') }}
+                                                {% else %}
+                                                    {{ tr('Partial wallet refund', 'ওয়ালেটে আংশিক টাকা ফেরত হয়েছে') }}
+                                                {% endif %}
+                                            </span>
+                                            <a class="d-block mt-2" href="{{ url_for('wallet_page') }}">{{ tr('View wallet', 'ওয়ালেট দেখুন') }}</a>
+                                        {% elif booking.status == 'cancel_requested' %}
+                                            <span class="badge text-bg-warning rounded-pill">{{ tr('Cancellation under review', 'বাতিলের অনুরোধ পর্যালোচনায়') }}</span>
+                                        {% elif booking.status == 'pending_payment' and booking.payment_status != 'paid' %}
+                                            <span class="badge text-bg-warning rounded-pill">{{ tr('Awaiting payment', 'পেমেন্টের অপেক্ষায়') }}</span>
                                             <a class="d-block mt-2" href="{{ url_for('payment_page', booking_id=booking.id) }}">{{ tr('Open payment', 'পেমেন্ট করুন') }}</a>
+                                        {% elif booking.status == 'confirmed' %}
+                                            <span class="badge text-bg-success rounded-pill">{{ tr('Confirmed', 'নিশ্চিত') }}</span>
+                                        {% elif booking.status == 'cancelled' %}
+                                            <span class="badge text-bg-secondary rounded-pill">{{ tr('Cancelled', 'বাতিল হয়েছে') }}</span>
+                                        {% else %}
+                                            <span class="badge bg-dark rounded-pill">{{ booking.status | replace('_', ' ') | title }}</span>
                                         {% endif %}
                                     </div>
                                 </div>
+                                {% if booking.status in ('pending_payment', 'confirmed') %}
+                                    <details class="mt-3">
+                                        <summary class="text-primary">{{ tr('Cancel booking', 'বুকিং বাতিল করুন') }}</summary>
+                                        <form class="pt-2" method="post" action="{{ url_for('cancel_booking', booking_id=booking.id) }}">
+                                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                            {% if booking.payment_status == 'paid' %}
+                                                <p class="small mb-2">{{ tr('Our team will review your request. Any approved refund is credited to your wallet.', 'আমাদের দল আপনার অনুরোধ পর্যালোচনা করবে। অনুমোদিত অর্থ ফেরত আপনার ওয়ালেটে যোগ হবে।') }}
+                                                    <a href="{{ url_for('cancellation_policy') }}">{{ tr('View refund policy', 'অর্থ ফেরতের নীতি দেখুন') }}</a>
+                                                </p>
+                                                <button class="btn btn-sm btn-outline-danger" type="submit">{{ tr('Request cancellation', 'বাতিলের অনুরোধ করুন') }}</button>
+                                            {% else %}
+                                                <p class="small mb-2">{{ tr('This will cancel your unpaid booking.', 'এতে আপনার অপরিশোধিত বুকিং বাতিল হবে।') }}</p>
+                                                <button class="btn btn-sm btn-outline-danger" type="submit">{{ tr('Confirm cancellation', 'বাতিল নিশ্চিত করুন') }}</button>
+                                            {% endif %}
+                                        </form>
+                                    </details>
+                                {% endif %}
                             </div>
                             {% endfor %}
                         {% else %}
@@ -165,6 +202,7 @@
                 <div id="profileAlert" class="alert d-none"></div>
 
                 <form id="profileForm" enctype="multipart/form-data">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
 
                     <!-- Profile Picture -->
                     <div class="mb-4 text-center">
